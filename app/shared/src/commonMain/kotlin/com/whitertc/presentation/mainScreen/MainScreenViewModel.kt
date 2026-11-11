@@ -241,6 +241,10 @@ class MainScreenViewModel(
     }
 
     private fun handleRunSpeedTest() {
+        if (!WhiteLogger.isDebugEnabled) {
+            WhiteLogger.w("SPEEDTEST-BENCH") { "SpeedTest ignored: debug mode is disabled on client" }
+            return
+        }
         val host = _state.value.serverHost.ifBlank {
             _state.value.activeProfile?.serverHost?.ifBlank { "31.57.166.174" } ?: "31.57.166.174"
         }
@@ -263,8 +267,37 @@ class MainScreenViewModel(
                         _effect.send(MainEffect.RequestVpnPermission)
                         connectVpnUseCase()
                         var waits = 0
-                        while (_state.value.status !is VpnStatus.Connected && waits++ < 60) {
+                        while (_state.value.status !is VpnStatus.Connected && waits++ < 120) {
                             delay(250)
+                        }
+                        val targetChannels = if (_state.value.stats.totalChannels > 0) {
+                            _state.value.stats.totalChannels
+                        } else {
+                            _state.value.totalChannels.coerceAtLeast(1)
+                        }
+                        WhiteLogger.i("SPEEDTEST-BENCH") { "VPN Connected. Waiting for all $targetChannels channels to establish (current: ${_state.value.stats.activeChannels})..." }
+                        var channelWaits = 0
+                        var lastChannels = -1
+                        var stagnantCount = 0
+                        while (channelWaits++ < 90) {
+                            val active = _state.value.stats.activeChannels
+                            val total = if (_state.value.stats.totalChannels > 0) _state.value.stats.totalChannels else targetChannels
+                            if (active >= total && total > 0) {
+                                WhiteLogger.i("SPEEDTEST-BENCH") { "All $total streams established! Starting benchmark..." }
+                                break
+                            }
+                            if (active == lastChannels && active > 0) {
+                                stagnantCount++
+                                if (stagnantCount >= 10 && active >= (total * 0.8).toInt()) {
+                                    WhiteLogger.i("SPEEDTEST-BENCH") { "Streams stabilized at $active/$total. Starting benchmark..." }
+                                    break
+                                }
+                            } else {
+                                stagnantCount = 0
+                                lastChannels = active
+                            }
+                            WhiteLogger.i("SPEEDTEST-BENCH") { "Warming up streams: $active/$total connected (${channelWaits}s elapsed)..." }
+                            delay(1000)
                         }
                     }
                 ).collectLatest { benchState ->

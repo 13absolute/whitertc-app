@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import com.whitertc.core.logging.WhiteLogger
 import com.whitertc.domain.repository.VpnCommand
 import com.whitertc.domain.repository.VpnStateRepository
 import com.whitertc.presentation.App
@@ -81,6 +82,9 @@ class MainActivity : ComponentActivity(), KoinComponent {
         }
 
         val autoBenchmark = intent?.getBooleanExtra("auto_benchmark", false) ?: false
+        if (autoBenchmark) {
+            WhiteLogger.isDebugEnabled = true
+        }
         setContent {
             App(autoBenchmark = autoBenchmark)
         }
@@ -91,6 +95,7 @@ class MainActivity : ComponentActivity(), KoinComponent {
         setIntent(intent)
         val autoBenchmark = intent.getBooleanExtra("auto_benchmark", false)
         if (autoBenchmark) {
+            WhiteLogger.isDebugEnabled = true
             setContent {
                 App(autoBenchmark = true)
             }
