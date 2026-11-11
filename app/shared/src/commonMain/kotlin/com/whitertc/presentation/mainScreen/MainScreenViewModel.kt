@@ -15,10 +15,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.whitertc.core.logging.WhiteLogger
 import com.whitertc.domain.model.ChannelMediaType
 import com.whitertc.domain.model.ConnectionProfile
 import com.whitertc.domain.model.TurnProviderType
 import com.whitertc.domain.model.VpnStatus
+import com.whitertc.domain.speedtest.SpeedTestState
 import com.whitertc.domain.speedtest.VpsSpeedTestRunner
 import com.whitertc.domain.usecase.ConnectVpnUseCase
 import com.whitertc.domain.usecase.DeleteConnectionProfileUseCase
@@ -239,7 +241,56 @@ class MainScreenViewModel(
     }
 
     private fun handleRunSpeedTest() {
-        // Disabled in release build: synthetic benchmark ports (8089 HTTP, 8625 TWAMP) are closed
+        val host = _state.value.serverHost.ifBlank {
+            _state.value.activeProfile?.serverHost?.ifBlank { "31.57.166.174" } ?: "31.57.166.174"
+        }
+        viewModelScope.launch {
+            try {
+                WhiteLogger.i("SPEEDTEST-BENCH") { "Starting automated speed benchmark to host=$host:8089" }
+                vpsSpeedTestRunner.runBenchmark(
+                    serverHost = host,
+                    serverPort = 8089,
+                    runsPerPhase = 10,
+                    downloadPayloadMb = 10,
+                    uploadPayloadMb = 2,
+                    onPrepareDirectPhase = {
+                        if (_state.value.status !is VpnStatus.Disconnected) {
+                            disconnectVpnUseCase()
+                            delay(500)
+                        }
+                    },
+                    onPrepareVpnPhase = {
+                        _effect.send(MainEffect.RequestVpnPermission)
+                        connectVpnUseCase()
+                        var waits = 0
+                        while (_state.value.status !is VpnStatus.Connected && waits++ < 60) {
+                            delay(250)
+                        }
+                    }
+                ).collectLatest { benchState ->
+                    when (benchState) {
+                        is SpeedTestState.Running -> {
+                            _state.update {
+                                it.copy(statusMessage = benchState.stepDescription)
+                            }
+                        }
+                        is SpeedTestState.Completed -> {
+                            val msg = "BENCHMARK COMPLETED: Down avg ${"%.1f".format(benchState.summary.vpnDownAvg)} Mbps (${"%.0f".format(benchState.summary.downRatioPercent)}%)"
+                            _state.update { it.copy(statusMessage = msg) }
+                            _effect.send(MainEffect.ShowMessage(msg))
+                        }
+                        is SpeedTestState.Error -> {
+                            _state.update { it.copy(statusMessage = "Benchmark error: ${benchState.message}") }
+                            _effect.send(MainEffect.ShowMessage(benchState.message))
+                        }
+                        is SpeedTestState.Idle -> {}
+                    }
+                }
+            } catch (t: Throwable) {
+                WhiteLogger.e("SPEEDTEST-BENCH", t) { "Benchmark error: ${t.message}" }
+                _effect.send(MainEffect.ShowMessage(t.message ?: "Benchmark failed"))
+            }
+        }
     }
 
     private fun handleConnect() {
