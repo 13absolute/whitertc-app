@@ -68,10 +68,14 @@ class MainScreenViewModel(
                     )
                     is VpnStatus.Connecting -> {
                         val channels = _state.value.totalChannels
-                        val msg = if (_state.value.providerType == TurnProviderType.VK_CALLS) {
+                        val msg = if (_state.value.providerType != TurnProviderType.DIRECT_WEBRTC) {
                             if (status.stage.contains("Authenticating", ignoreCase = true) ||
                                 status.stage.contains("VK", ignoreCase = true) ||
-                                status.stage.contains("Preparing", ignoreCase = true)
+                                status.stage.contains("Jazz", ignoreCase = true) ||
+                                status.stage.contains("Salute", ignoreCase = true) ||
+                                status.stage.contains("Signaling", ignoreCase = true) ||
+                                status.stage.contains("Preparing", ignoreCase = true) ||
+                                status.stage.contains("Resolving", ignoreCase = true)
                             ) {
                                 "RESOLVING RELAYS..."
                             } else {
@@ -337,7 +341,7 @@ class MainScreenViewModel(
             return
         }
         val channels = _state.value.totalChannels
-        val initialMsg = if (_state.value.providerType == TurnProviderType.VK_CALLS) {
+        val initialMsg = if (_state.value.providerType != TurnProviderType.DIRECT_WEBRTC) {
             "RESOLVING RELAYS..."
         } else {
             "SYNCING $channels CHANNELS..."

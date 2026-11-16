@@ -22,10 +22,13 @@ import com.whitertc.core.ipc.IpcChannelTelemetry
 import com.whitertc.core.ipc.IpcEvent
 import com.whitertc.core.ipc.IpcTurnSession
 import com.whitertc.core.ipc.IpcVpnConfig
+import com.whitertc.core.provider.RelayProviderRegistry
 import com.whitertc.core.protocol.WebRtcMimicFramer
 import com.whitertc.core.tun.TunDevice
 import com.whitertc.core.turn.DefaultSignalingResolver
 import com.whitertc.core.turn.ResolvedTurnSession
+import com.whitertc.daemon.routing.RouteMonitor
+import com.whitertc.daemon.routing.RouteMonitorFactory
 import com.whitertc.daemon.tun.TunDeviceFactory
 import org.slf4j.LoggerFactory
 
@@ -61,7 +64,7 @@ class DaemonMultipathEngine {
     private var proxyClient: WhiteRtcClient? = null
     private var clientStatusJob: Job? = null
     private var clientStatsJob: Job? = null
-    private var routeMonitorJob: Job? = null
+    private var routeMonitor: RouteMonitor? = null
 
     suspend fun startTunnel(
         config: IpcVpnConfig,
@@ -80,10 +83,13 @@ class DaemonMultipathEngine {
 
         try {
             var activeSessions = sessions
+            val registeredProvider = RelayProviderRegistry.get(config.providerType)
+            val canResolveRelay = config.providerType != WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC &&
+                (config.signalingSource.isNotBlank() || (registeredProvider != null && registeredProvider.canHandle(config.signalingSource)))
             val isDirectWebRtc = config.isDirectWebRtc ||
-                (activeSessions.isEmpty() && config.vkToken.isBlank() && config.turnPassword.isBlank() && config.signalingSource.isBlank() && !config.connectionMode.equals(WhiteRtcConfig.MODE_TURN, ignoreCase = true))
+                (activeSessions.isEmpty() && config.vkToken.isBlank() && config.turnPassword.isBlank() && !canResolveRelay && !config.connectionMode.equals(WhiteRtcConfig.MODE_TURN, ignoreCase = true))
 
-            if (!isDirectWebRtc && activeSessions.isEmpty() && config.signalingSource.isNotBlank() && config.providerType != WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC) {
+            if (!isDirectWebRtc && activeSessions.isEmpty() && canResolveRelay) {
                 logger.info("Resolving fast-start relay session for provider '{}' via '{}'...", config.providerType, config.signalingSource)
                 _status.value = statusEvent("CONNECTING", "Resolving ${config.providerType} relay credentials...")
                 try {
@@ -113,7 +119,8 @@ class DaemonMultipathEngine {
             val tun = TunDeviceFactory.create(
                 interfaceName = "tun0",
                 tunnelSubnet = config.tunnelSubnet,
-                mtu = effectiveMtu
+                mtu = effectiveMtu,
+                remoteServerHost = config.serverHost
             )
             tunDevice = tun
 
@@ -211,58 +218,23 @@ class DaemonMultipathEngine {
                 throw err ?: IllegalStateException("Failed to start WhiteRtcClient")
             }
             logger.info("WhiteRtcClient successfully started on desktop daemon.")
-            startRouteMonitor()
+            routeMonitor?.close()
+            val monitor = RouteMonitorFactory.create(tun)
+            routeMonitor = monitor
+            monitor.start {
+                engineScope.launch {
+                    delay(150L)
+                    if (isRunning.get()) {
+                        val reconnected = proxyClient?.reconnect() ?: false
+                        logger.info("Underlay route roaming reconnect result: {}", reconnected)
+                    }
+                }
+            }
 
         } catch (e: Throwable) {
             logger.error("Failed to start tunnel: ${e.message}", e)
             _status.value = statusEvent("ERROR", e.message ?: "Failed to start")
             cleanup()
-        }
-    }
-
-    private fun startRouteMonitor() {
-        routeMonitorJob?.cancel()
-        routeMonitorJob = engineScope.launch(Dispatchers.IO) {
-            var process: Process? = null
-            try {
-                process = ProcessBuilder("ip", "monitor", "route")
-                    .redirectErrorStream(true)
-                    .start()
-
-                val reader = process.inputStream.bufferedReader()
-                var lastTriggerTime = 0L
-
-                while (isActive && isRunning.get()) {
-                    val line = reader.readLine() ?: break
-                    val isDefaultRoute = (line.contains("default via") || line.contains("default dev") || line.contains("Deleted default")) &&
-                        !line.contains("table 51820") &&
-                        !line.contains("dev tun0")
-
-                    if (isDefaultRoute) {
-                        val now = System.currentTimeMillis()
-                        if (now - lastTriggerTime > 400L) {
-                            lastTriggerTime = now
-                            logger.info("Kernel default route change detected: {}. Triggering tunnel reconnect...", line.trim())
-                            runCatching {
-                                ProcessBuilder("resolvectl", "flush-caches").start().waitFor()
-                            }
-                            engineScope.launch {
-                                delay(150L)
-                                if (isRunning.get()) {
-                                    val reconnected = proxyClient?.reconnect() ?: false
-                                    logger.info("Underlay route roaming reconnect result: {}", reconnected)
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                if (isActive) {
-                    logger.warn("Route monitor encountered error: {}", e.message)
-                }
-            } finally {
-                runCatching { process?.destroyForcibly() }
-            }
         }
     }
 
@@ -283,8 +255,8 @@ class DaemonMultipathEngine {
 
     private fun cleanup() {
         isRunning.set(false)
-        runCatching { routeMonitorJob?.cancel() }
-        routeMonitorJob = null
+        runCatching { routeMonitor?.close() }
+        routeMonitor = null
         runCatching { clientStatusJob?.cancel() }
         clientStatusJob = null
         runCatching { clientStatsJob?.cancel() }

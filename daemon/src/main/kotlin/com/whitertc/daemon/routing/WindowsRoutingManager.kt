@@ -4,11 +4,13 @@ import com.sun.jna.Library
 import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.Structure
 import com.sun.jna.ptr.IntByReference
 import java.io.FileDescriptor
 import java.net.InetAddress
 import java.nio.channels.DatagramChannel
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import com.whitertc.core.transport.JvmNioUdpSocketChannel
 import com.whitertc.core.transport.UdpSocketChannel
 import org.slf4j.LoggerFactory
@@ -25,8 +27,32 @@ interface Ws2_32Library : Library {
     }
 }
 
+@Structure.FieldOrder(
+    "dwForwardDest", "dwForwardMask", "dwForwardPolicy", "dwForwardNextHop",
+    "dwForwardIfIndex", "dwForwardType", "dwForwardProto", "dwForwardAge",
+    "dwForwardNextHopAS", "dwForwardMetric1", "dwForwardMetric2", "dwForwardMetric3",
+    "dwForwardMetric4", "dwForwardMetric5"
+)
+class MIB_IPFORWARDROW : Structure() {
+    @JvmField var dwForwardDest: Int = 0
+    @JvmField var dwForwardMask: Int = 0
+    @JvmField var dwForwardPolicy: Int = 0
+    @JvmField var dwForwardNextHop: Int = 0
+    @JvmField var dwForwardIfIndex: Int = 0
+    @JvmField var dwForwardType: Int = 0
+    @JvmField var dwForwardProto: Int = 0
+    @JvmField var dwForwardAge: Int = 0
+    @JvmField var dwForwardNextHopAS: Int = 0
+    @JvmField var dwForwardMetric1: Int = 0
+    @JvmField var dwForwardMetric2: Int = 0
+    @JvmField var dwForwardMetric3: Int = 0
+    @JvmField var dwForwardMetric4: Int = 0
+    @JvmField var dwForwardMetric5: Int = 0
+}
+
 interface IphlpapiLibrary : Library {
     fun GetBestInterface(destAddr: Int, bestIfIndex: IntByReference): Int
+    fun GetBestRoute(destAddr: Int, sourceAddr: Int, bestRoute: MIB_IPFORWARDROW): Int
 
     companion object {
         val INSTANCE: IphlpapiLibrary by lazy { Native.load("iphlpapi", IphlpapiLibrary::class.java) }
@@ -40,6 +66,67 @@ class WindowsRoutingManager(
 
     private val logger = LoggerFactory.getLogger(WindowsRoutingManager::class.java)
     private val cachedPhysicalIfIndex = AtomicInteger(0)
+    private val cachedPhysicalGateway = AtomicReference<String?>(null)
+    private var pinnedServerIp: String? = null
+    private var pinnedGatewayIp: String? = null
+
+    init {
+        // Pre-resolve physical interface index and gateway before any tunnel routes are installed
+        val ifIdx = resolvePhysicalInterfaceIndex()
+        if (ifIdx > 0) {
+            resolvePhysicalGateway(ifIdx)
+        }
+    }
+
+    fun resolvePhysicalGateway(ifIndex: Int, sampleTargetIp: String = "8.8.8.8"): String? {
+        val cached = cachedPhysicalGateway.get()
+        if (!cached.isNullOrBlank()) return cached
+
+        // 1. Try JNA GetBestRoute
+        try {
+            val addr = InetAddress.getByName(sampleTargetIp)
+            val bytes = addr.address
+            val ipInt = ((bytes[3].toInt() and 0xFF) shl 24) or
+                    ((bytes[2].toInt() and 0xFF) shl 16) or
+                    ((bytes[1].toInt() and 0xFF) shl 8) or
+                    (bytes[0].toInt() and 0xFF)
+
+            val row = MIB_IPFORWARDROW()
+            val rc = IphlpapiLibrary.INSTANCE.GetBestRoute(ipInt, 0, row)
+            if (rc == 0 && row.dwForwardNextHop != 0) {
+                val nh = row.dwForwardNextHop
+                val gw = "${nh and 0xFF}.${(nh shr 8) and 0xFF}.${(nh shr 16) and 0xFF}.${(nh ushr 24) and 0xFF}"
+                if (gw != "0.0.0.0") {
+                    cachedPhysicalGateway.set(gw)
+                    logger.info("Discovered physical gateway via GetBestRoute: $gw for interface $ifIndex")
+                    return gw
+                }
+            }
+        } catch (e: Throwable) {
+            logger.debug("GetBestRoute failed to resolve gateway: ${e.message}")
+        }
+
+        // 2. Fallback: Parse netsh interface ipv4 show addresses <ifIndex>
+        try {
+            val proc = ProcessBuilder("netsh", "interface", "ipv4", "show", "addresses", ifIndex.toString())
+                .redirectErrorStream(true)
+                .start()
+            val text = proc.inputStream.bufferedReader().readText()
+            proc.waitFor()
+            val match = Regex("""(?:Gateway|шлюз)[^:]*:\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)""", RegexOption.IGNORE_CASE)
+                .find(text)
+            val gw = match?.groupValues?.get(1)
+            if (!gw.isNullOrBlank() && gw != "0.0.0.0") {
+                cachedPhysicalGateway.set(gw)
+                logger.info("Discovered physical gateway via netsh addresses: $gw for interface $ifIndex")
+                return gw
+            }
+        } catch (e: Throwable) {
+            logger.warn("Failed to resolve physical gateway via netsh: ${e.message}")
+        }
+
+        return null
+    }
 
     fun resolvePhysicalInterfaceIndex(sampleTargetIp: String = "8.8.8.8"): Int {
         val cached = cachedPhysicalIfIndex.get()
@@ -70,18 +157,76 @@ class WindowsRoutingManager(
         }
     }
 
+    fun queryUnderlayRoute(): Pair<Int, String?>? {
+        return try {
+            val proc = ProcessBuilder("netsh", "interface", "ipv4", "show", "route")
+                .redirectErrorStream(true)
+                .start()
+            val text = proc.inputStream.bufferedReader().readText()
+            proc.waitFor()
+            val match = Regex("""0\.0\.0\.0/0\s+(\d+)\s+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)""").find(text)
+            if (match != null) {
+                val idx = match.groupValues[1].toIntOrNull() ?: 0
+                val gw = match.groupValues[2]
+                if (idx > 0 && gw != "0.0.0.0") {
+                    Pair(idx, gw)
+                } else null
+            } else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun checkAndHandleUnderlayChange(): Boolean {
+        val serverIp = pinnedServerIp ?: return false
+        val underlay = queryUnderlayRoute() ?: return false
+        val newIfIndex = underlay.first
+        val newGateway = underlay.second
+
+        val oldIfIndex = cachedPhysicalIfIndex.get()
+        val oldGateway = cachedPhysicalGateway.get()
+
+        if (newIfIndex == oldIfIndex && newGateway == oldGateway) {
+            return false
+        }
+
+        logger.info("Physical underlay route change detected: ifIndex $oldIfIndex -> $newIfIndex, gateway $oldGateway -> $newGateway")
+
+        // Remove old bypass route
+        if (oldIfIndex > 0) {
+            if (!oldGateway.isNullOrBlank()) {
+                runCommand("netsh", "interface", "ipv4", "delete", "route", "$serverIp/32", "interface=$oldIfIndex", "nexthop=$oldGateway", "store=active")
+            }
+            runCommand("netsh", "interface", "ipv4", "delete", "route", "$serverIp/32", "interface=$oldIfIndex", "store=active")
+        }
+
+        // Add new bypass route
+        if (newIfIndex > 0) {
+            if (!newGateway.isNullOrBlank() && newGateway != "0.0.0.0") {
+                runCommand("netsh", "interface", "ipv4", "add", "route", "$serverIp/32", "interface=$newIfIndex", "nexthop=$newGateway", "metric=1", "store=active")
+                pinnedGatewayIp = newGateway
+            } else {
+                runCommand("netsh", "interface", "ipv4", "add", "route", "$serverIp/32", "interface=$newIfIndex", "metric=1", "store=active")
+            }
+        }
+
+        cachedPhysicalIfIndex.set(newIfIndex)
+        cachedPhysicalGateway.set(newGateway)
+        return true
+    }
+
     fun bindSocketToPhysicalInterface(channel: UdpSocketChannel, isIpv6: Boolean = false) {
         val rawChannel = channel.unwrapped
         val datagramChannel = (rawChannel as? JvmNioUdpSocketChannel)?.channel ?: return
         val socketFd = extractSocketHandle(datagramChannel)
         if (socketFd <= 0L) {
-            logger.debug("Could not extract Winsock SOCKET handle from channel $channel")
+            logger.warn("Could not extract Winsock SOCKET handle from channel $channel")
             return
         }
 
         val ifIndex = resolvePhysicalInterfaceIndex()
         if (ifIndex <= 0) {
-            logger.debug("No physical interface index available to bind socket $socketFd")
+            logger.warn("No physical interface index available to bind socket $socketFd")
             return
         }
 
@@ -102,7 +247,7 @@ class WindowsRoutingManager(
 
             val rc = Ws2_32Library.INSTANCE.setsockopt(socketFd, level, optName, optVal, 4)
             if (rc == 0) {
-                logger.debug("Successfully bound socket $socketFd to physical interface $ifIndex (isIpv6=$isIpv6)")
+                logger.info("Successfully bound socket $socketFd to physical interface $ifIndex (isIpv6=$isIpv6)")
             } else {
                 logger.warn("setsockopt UNICAST_IF failed with error code $rc for socket $socketFd")
             }
@@ -111,7 +256,24 @@ class WindowsRoutingManager(
         }
     }
 
-    fun installSplitDefaultRoutes() {
+    fun installSplitDefaultRoutes(remoteServerHost: String? = null) {
+        val physicalIndex = resolvePhysicalInterfaceIndex()
+        val physicalGateway = if (physicalIndex > 0) resolvePhysicalGateway(physicalIndex) else null
+
+        if (physicalIndex > 0 && !remoteServerHost.isNullOrBlank()) {
+            runCatching {
+                val ip = InetAddress.getByName(remoteServerHost).hostAddress
+                logger.info("Adding bypass host route for VPN server $ip/32 via physical interface $physicalIndex (gateway: $physicalGateway)...")
+                if (!physicalGateway.isNullOrBlank() && physicalGateway != "0.0.0.0") {
+                    runCommand("netsh", "interface", "ipv4", "add", "route", "$ip/32", "interface=$physicalIndex", "nexthop=$physicalGateway", "metric=1", "store=active")
+                    pinnedGatewayIp = physicalGateway
+                } else {
+                    runCommand("netsh", "interface", "ipv4", "add", "route", "$ip/32", "interface=$physicalIndex", "metric=1", "store=active")
+                }
+                pinnedServerIp = ip
+            }
+        }
+
         logger.info("Installing split-default routes (0.0.0.0/1 and 128.0.0.0/1) via interface '$adapterName' nexthop $gatewayIp...")
         runCommand("netsh", "interface", "ipv4", "add", "route", "0.0.0.0/1", "interface=$adapterName", "nexthop=$gatewayIp", "metric=1", "store=active")
         runCommand("netsh", "interface", "ipv4", "add", "route", "128.0.0.0/1", "interface=$adapterName", "nexthop=$gatewayIp", "metric=1", "store=active")
@@ -127,6 +289,19 @@ class WindowsRoutingManager(
         runCommand("netsh", "interface", "ipv4", "delete", "route", "128.0.0.0/1", "interface=$adapterName", "store=active")
         runCommand("netsh", "interface", "ipv6", "delete", "route", "::/1", "interface=$adapterName", "store=active")
         runCommand("netsh", "interface", "ipv6", "delete", "route", "8000::/1", "interface=$adapterName", "store=active")
+
+        pinnedServerIp?.let { ip ->
+            val physicalIndex = cachedPhysicalIfIndex.get()
+            if (physicalIndex > 0) {
+                val gw = pinnedGatewayIp
+                if (!gw.isNullOrBlank()) {
+                    runCommand("netsh", "interface", "ipv4", "delete", "route", "$ip/32", "interface=$physicalIndex", "nexthop=$gw", "store=active")
+                }
+                runCommand("netsh", "interface", "ipv4", "delete", "route", "$ip/32", "interface=$physicalIndex", "store=active")
+            }
+            pinnedServerIp = null
+            pinnedGatewayIp = null
+        }
     }
 
     private fun extractSocketHandle(channel: DatagramChannel): Long {

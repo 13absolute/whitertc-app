@@ -263,6 +263,7 @@ private fun ProfileAddView(
     val scope = rememberCoroutineScope()
     var serverInput by remember { mutableStateOf("") }
     var isBackupRouteEnabled by remember { mutableStateOf(false) }
+    var selectedProviderType by remember { mutableStateOf(TurnProviderType.DIRECT_WEBRTC) }
     var backupRouteInput by remember { mutableStateOf("") }
     var selectedChannels by remember { mutableStateOf(8) }
     var isResolving by remember { mutableStateOf(false) }
@@ -281,15 +282,17 @@ private fun ProfileAddView(
         val match = RelayProviderRegistry.matchAndValidate(trimmed)
         if (match != null) {
             isBackupRouteEnabled = true
+            selectedProviderType = TurnProviderType.fromId(match.provider.providerId)
             backupRouteInput = trimmed
         } else if (parsedProfile != null) {
             if (parsedProfile.providerType != TurnProviderType.DIRECT_WEBRTC || parsedProfile.signalingSource.isNotBlank()) {
                 isBackupRouteEnabled = true
+                selectedProviderType = parsedProfile.providerType
                 if (parsedProfile.signalingSource.isNotBlank()) {
                     backupRouteInput = parsedProfile.signalingSource
                 }
             }
-            if (parsedProfile.parallelChannels in 8..32) {
+            if (parsedProfile.parallelChannels in 4..32) {
                 selectedChannels = parsedProfile.parallelChannels
             }
         }
@@ -372,54 +375,28 @@ private fun ProfileAddView(
         } else null
 
         if (hasRelayProviders) {
-            // Backup Route Toggle Card
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .border(BorderStroke(1.dp, OledTheme.colors.borderHairline), RoundedCornerShape(8.dp))
-                    .background(Color(0xFF080808))
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f).padding(end = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = stringResource(Res.string.profile_sheet_relay_title),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = OledTheme.typography.sans,
-                            letterSpacing = 0.5.sp,
-                            color = OledTheme.colors.textPrimary
-                        )
-                        Text(
-                            text = stringResource(Res.string.profile_sheet_relay_desc),
-                            fontSize = 9.5.sp,
-                            fontFamily = OledTheme.typography.sans,
-                            color = OledTheme.colors.textMuted,
-                            lineHeight = 13.sp
-                        )
-                    }
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "TRANSPORT RELAY TIER",
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = OledTheme.typography.mono,
+                letterSpacing = 1.sp,
+                color = OledTheme.colors.textMuted
+            )
+            Spacer(modifier = Modifier.height(6.dp))
 
-                    Switch(
-                        checked = isBackupRouteEnabled,
-                        onCheckedChange = { isBackupRouteEnabled = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color(0xFF000000),
-                            checkedTrackColor = OledTheme.colors.rose,
-                            uncheckedThumbColor = OledTheme.colors.textMuted,
-                            uncheckedTrackColor = Color(0xFF141416),
-                            uncheckedBorderColor = OledTheme.colors.borderHairline
-                        )
-                    )
+            RelayProviderCards(
+                selectedType = if (!isBackupRouteEnabled) TurnProviderType.DIRECT_WEBRTC else selectedProviderType,
+                onSelectType = { type ->
+                    if (type == TurnProviderType.DIRECT_WEBRTC) {
+                        isBackupRouteEnabled = false
+                    } else {
+                        isBackupRouteEnabled = true
+                        selectedProviderType = type
+                    }
                 }
-            }
+            )
 
             AnimatedVisibility(
                 visible = isBackupRouteEnabled,
@@ -428,19 +405,36 @@ private fun ProfileAddView(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Spacer(modifier = Modifier.height(12.dp))
-                    val badgeText = backupValidation?.badgeLabel
-                    val fieldLabel = if (!badgeText.isNullOrBlank()) {
-                        stringResource(Res.string.profile_sheet_relay_server_fmt, badgeText)
-                    } else {
-                        stringResource(Res.string.profile_sheet_relay_server)
+                    val badgeText = backupValidation?.badgeLabel ?: selectedProviderType.meshLabel
+                    val fieldLabel = "${selectedProviderType.displayName} ($badgeText)"
+                    val placeholderText = when (selectedProviderType) {
+                        TurnProviderType.JAZZ -> "https://salutejazz.ru/calls/... (leave empty for auto-guest)"
+                        TurnProviderType.VK_CALLS -> "https://vk.com/call/join/..."
+                        TurnProviderType.STANDARD_TURN -> "turn://user:pass@host:port"
+                        else -> RelayProviderRegistry.getPlaceholderHint()
                     }
                     OledTextField(
                         value = backupRouteInput,
-                        onValueChange = { backupRouteInput = it },
+                        onValueChange = { input ->
+                            backupRouteInput = input
+                            val matched = RelayProviderRegistry.findProvider(input.trim())
+                            if (matched != null) {
+                                selectedProviderType = TurnProviderType.fromId(matched.providerId)
+                            }
+                        },
                         label = fieldLabel,
-                        placeholder = RelayProviderRegistry.getPlaceholderHint(),
+                        placeholder = placeholderText,
                         isError = isAddLinkError,
-                        supportingText = if (backupErrorMessage != null) {
+                        supportingText = if (selectedProviderType == TurnProviderType.JAZZ && trimmedBackup.isBlank()) {
+                            {
+                                Text(
+                                    text = "✓ Automatic guest meeting created on connect",
+                                    fontSize = 9.5.sp,
+                                    fontFamily = OledTheme.typography.sans,
+                                    color = OledTheme.colors.emerald
+                                )
+                            }
+                        } else if (backupErrorMessage != null) {
                             {
                                 Text(
                                     text = backupErrorMessage,
@@ -459,6 +453,10 @@ private fun ProfileAddView(
                                         val clip = clipboardManager.getText()?.text
                                         if (!clip.isNullOrBlank()) {
                                             backupRouteInput = clip.trim()
+                                            val matched = RelayProviderRegistry.findProvider(clip.trim())
+                                            if (matched != null) {
+                                                selectedProviderType = TurnProviderType.fromId(matched.providerId)
+                                            }
                                         }
                                     }
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
@@ -477,9 +475,11 @@ private fun ProfileAddView(
                     val defaultChannelOptions = remember { listOf(8, 12, 16, 20, 24) }
                     val matchedProvider = if (trimmedBackup.isNotBlank()) {
                         backupValidation?.provider ?: RelayProviderRegistry.findProvider(trimmedBackup)
-                    } else null
+                    } else {
+                        RelayProviderRegistry.get(selectedProviderType.id)
+                    }
                     val channelConfig = matchedProvider?.channelConfig
-                    val channelOptions = remember(channelConfig) {
+                    val channelOptions = remember(channelConfig, selectedProviderType) {
                         if (channelConfig != null) {
                             (channelConfig.range.first..channelConfig.range.last step channelConfig.step).toList()
                         } else {
@@ -637,7 +637,7 @@ private fun ProfileAddView(
                 modifier = Modifier.weight(1f)
             )
 
-            val isBackupInputValid = !isBackupRouteEnabled || trimmedBackup.isBlank() || (backupValidation != null && backupValidation.errorMessage == null)
+            val isBackupInputValid = !isBackupRouteEnabled || (trimmedBackup.isBlank() && selectedProviderType == TurnProviderType.JAZZ) || (trimmedBackup.isNotBlank() && backupValidation != null && backupValidation.errorMessage == null)
             val errResolveText = stringResource(Res.string.profile_sheet_err_resolve)
             OledPrimaryButton(
                 text = if (isResolving) stringResource(Res.string.profile_sheet_resolving) else stringResource(Res.string.common_add),
@@ -660,8 +660,12 @@ private fun ProfileAddView(
                                     if (effectiveBackupLink.isNotBlank()) effectiveBackupLink else profile.signalingSource
                                 } else ""
                                 val matched = if (linkToUse.isNotBlank()) RelayProviderRegistry.matchAndValidate(linkToUse) else null
-                                val effectiveType = if (linkToUse.isNotBlank()) {
-                                    TurnProviderType.fromId(matched?.provider?.providerId)
+                                val effectiveType = if (isBackupRouteEnabled) {
+                                    if (linkToUse.isNotBlank()) {
+                                        TurnProviderType.fromId(matched?.provider?.providerId ?: selectedProviderType.id)
+                                    } else {
+                                        selectedProviderType
+                                    }
                                 } else TurnProviderType.DIRECT_WEBRTC
 
                                 onSave(
@@ -683,8 +687,12 @@ private fun ProfileAddView(
                             if (effectiveBackupLink.isNotBlank()) effectiveBackupLink else profileToSave.signalingSource
                         } else ""
                         val matched = if (linkToUse.isNotBlank()) RelayProviderRegistry.matchAndValidate(linkToUse) else null
-                        val effectiveType = if (linkToUse.isNotBlank()) {
-                            TurnProviderType.fromId(matched?.provider?.providerId)
+                        val effectiveType = if (isBackupRouteEnabled) {
+                            if (linkToUse.isNotBlank()) {
+                                TurnProviderType.fromId(matched?.provider?.providerId ?: selectedProviderType.id)
+                            } else {
+                                selectedProviderType
+                            }
                         } else TurnProviderType.DIRECT_WEBRTC
 
                         onSave(
@@ -826,6 +834,12 @@ private fun ProfileEditView(
     var isBackupRouteEnabled by remember(profile.id) {
         mutableStateOf(profile.providerType != TurnProviderType.DIRECT_WEBRTC || profile.signalingSource.isNotBlank())
     }
+    var selectedProviderType by remember(profile.id) {
+        mutableStateOf(
+            if (profile.providerType != TurnProviderType.DIRECT_WEBRTC) profile.providerType
+            else TurnProviderType.VK_CALLS
+        )
+    }
     var backupRouteInput by remember(profile.id) { mutableStateOf(profile.signalingSource) }
     var selectedChannels by remember(profile.id) { mutableStateOf(profile.parallelChannels) }
 
@@ -898,54 +912,28 @@ private fun ProfileEditView(
         Spacer(modifier = Modifier.height(14.dp))
 
         if (hasRelayProviders) {
-            // Backup Route Toggle Card
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .border(BorderStroke(1.dp, OledTheme.colors.borderHairline), RoundedCornerShape(8.dp))
-                    .background(Color(0xFF080808))
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f).padding(end = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = stringResource(Res.string.profile_sheet_relay_title),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = OledTheme.typography.sans,
-                            letterSpacing = 0.5.sp,
-                            color = OledTheme.colors.textPrimary
-                        )
-                        Text(
-                            text = stringResource(Res.string.profile_sheet_relay_desc),
-                            fontSize = 9.5.sp,
-                            fontFamily = OledTheme.typography.sans,
-                            color = OledTheme.colors.textMuted,
-                            lineHeight = 13.sp
-                        )
-                    }
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "TRANSPORT RELAY TIER",
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = OledTheme.typography.mono,
+                letterSpacing = 1.sp,
+                color = OledTheme.colors.textMuted
+            )
+            Spacer(modifier = Modifier.height(6.dp))
 
-                    Switch(
-                        checked = isBackupRouteEnabled,
-                        onCheckedChange = { isBackupRouteEnabled = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color(0xFF000000),
-                            checkedTrackColor = OledTheme.colors.rose,
-                            uncheckedThumbColor = OledTheme.colors.textMuted,
-                            uncheckedTrackColor = Color(0xFF141416),
-                            uncheckedBorderColor = OledTheme.colors.borderHairline
-                        )
-                    )
+            RelayProviderCards(
+                selectedType = if (!isBackupRouteEnabled) TurnProviderType.DIRECT_WEBRTC else selectedProviderType,
+                onSelectType = { type ->
+                    if (type == TurnProviderType.DIRECT_WEBRTC) {
+                        isBackupRouteEnabled = false
+                    } else {
+                        isBackupRouteEnabled = true
+                        selectedProviderType = type
+                    }
                 }
-            }
+            )
 
             AnimatedVisibility(
                 visible = isBackupRouteEnabled,
@@ -955,20 +943,37 @@ private fun ProfileEditView(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    val badgeText = validationResult?.badgeLabel ?: RelayProviderRegistry.getBadge(trimmedLink, profile.providerType.id)
-                    val fieldLabel = if (!badgeText.isNullOrBlank()) {
-                        stringResource(Res.string.profile_sheet_relay_server_fmt, badgeText)
-                    } else {
-                        stringResource(Res.string.profile_sheet_relay_server)
+                    val badgeText = validationResult?.badgeLabel ?: selectedProviderType.meshLabel
+                    val fieldLabel = "${selectedProviderType.displayName} ($badgeText)"
+                    val placeholderText = when (selectedProviderType) {
+                        TurnProviderType.JAZZ -> "https://salutejazz.ru/calls/... (leave empty for auto-guest)"
+                        TurnProviderType.VK_CALLS -> "https://vk.com/call/join/..."
+                        TurnProviderType.STANDARD_TURN -> "turn://user:pass@host:port"
+                        else -> RelayProviderRegistry.getPlaceholderHint()
                     }
 
                     OledTextField(
                         value = backupRouteInput,
-                        onValueChange = { backupRouteInput = it },
+                        onValueChange = { input ->
+                            backupRouteInput = input
+                            val matched = RelayProviderRegistry.findProvider(input.trim())
+                            if (matched != null) {
+                                selectedProviderType = TurnProviderType.fromId(matched.providerId)
+                            }
+                        },
                         label = fieldLabel,
-                        placeholder = RelayProviderRegistry.getPlaceholderHint(),
+                        placeholder = placeholderText,
                         isError = isLinkError,
-                        supportingText = if (errorMessage != null) {
+                        supportingText = if (selectedProviderType == TurnProviderType.JAZZ && trimmedLink.isBlank()) {
+                            {
+                                Text(
+                                    text = "✓ Automatic guest meeting created on connect",
+                                    fontSize = 9.5.sp,
+                                    fontFamily = OledTheme.typography.sans,
+                                    color = OledTheme.colors.emerald
+                                )
+                            }
+                        } else if (errorMessage != null) {
                             {
                                 Text(
                                     text = errorMessage,
@@ -987,6 +992,10 @@ private fun ProfileEditView(
                                         val clip = clipboardManager.getText()?.text
                                         if (!clip.isNullOrBlank()) {
                                             backupRouteInput = clip.trim()
+                                            val matched = RelayProviderRegistry.findProvider(clip.trim())
+                                            if (matched != null) {
+                                                selectedProviderType = TurnProviderType.fromId(matched.providerId)
+                                            }
                                         }
                                     }
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1006,10 +1015,10 @@ private fun ProfileEditView(
                     val matchedProvider = if (trimmedLink.isNotBlank()) {
                         validationResult?.provider ?: RelayProviderRegistry.findProvider(trimmedLink)
                     } else {
-                        RelayProviderRegistry.get(profile.providerType.id)
+                        RelayProviderRegistry.get(selectedProviderType.id)
                     }
                     val channelConfig = matchedProvider?.channelConfig
-                    val channelOptions = remember(channelConfig) {
+                    val channelOptions = remember(channelConfig, selectedProviderType) {
                         if (channelConfig != null) {
                             (channelConfig.range.first..channelConfig.range.last step channelConfig.step).toList()
                         } else {
@@ -1040,7 +1049,7 @@ private fun ProfileEditView(
                 modifier = Modifier.weight(1f)
             )
 
-            val canSave = !isBackupRouteEnabled || (trimmedLink.isNotBlank() && validationResult != null && validationResult.errorMessage == null) || trimmedLink.isBlank()
+            val canSave = !isBackupRouteEnabled || (trimmedLink.isBlank() && selectedProviderType == TurnProviderType.JAZZ) || (trimmedLink.isNotBlank() && validationResult != null && validationResult.errorMessage == null)
 
             OledPrimaryButton(
                 text = stringResource(Res.string.common_save),
@@ -1048,8 +1057,12 @@ private fun ProfileEditView(
                 onClick = {
                     val effectiveSource = if (isBackupRouteEnabled) trimmedLink else ""
                     val matched = if (effectiveSource.isNotBlank()) RelayProviderRegistry.matchAndValidate(effectiveSource) else null
-                    val effectiveType = if (isBackupRouteEnabled && effectiveSource.isNotBlank()) {
-                        TurnProviderType.fromId(matched?.provider?.providerId ?: profile.providerType.id)
+                    val effectiveType = if (isBackupRouteEnabled) {
+                        if (effectiveSource.isNotBlank()) {
+                            TurnProviderType.fromId(matched?.provider?.providerId ?: selectedProviderType.id)
+                        } else {
+                            selectedProviderType
+                        }
                     } else {
                         TurnProviderType.DIRECT_WEBRTC
                     }
@@ -1061,6 +1074,13 @@ private fun ProfileEditView(
                         )) {
                         val joinHash = effectiveSource.substringAfterLast('/').substringBefore('?').substringBefore('#')
                         if (joinHash.isNotBlank()) "VK Calls ($joinHash)" else baseName
+                    } else if (effectiveType == TurnProviderType.JAZZ && (
+                            baseName == "SaluteJazz" ||
+                            baseName.startsWith("SaluteJazz (") ||
+                            baseName.startsWith("Jazz Relay")
+                        )) {
+                        val room = effectiveSource.substringAfterLast('/').substringBefore('?').substringBefore('#')
+                        if (room.isNotBlank()) "SaluteJazz ($room)" else "SaluteJazz (Guest)"
                     } else if (effectiveType == TurnProviderType.STANDARD_TURN && (
                             baseName == "Standard TURN" ||
                             baseName.startsWith("Standard TURN (") ||
@@ -1134,5 +1154,68 @@ private fun RelayChannelsSelector(
             color = OledTheme.colors.textMuted,
             lineHeight = 13.sp
         )
+    }
+}
+
+@Composable
+private fun RelayProviderCards(
+    selectedType: TurnProviderType,
+    onSelectType: (TurnProviderType) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        val options = listOf(
+            TurnProviderType.DIRECT_WEBRTC,
+            TurnProviderType.VK_CALLS,
+            TurnProviderType.JAZZ,
+            TurnProviderType.STANDARD_TURN
+        )
+        options.forEach { type ->
+            val isSelected = type == selectedType
+            val borderColor = if (isSelected) OledTheme.colors.rose else OledTheme.colors.borderHairline
+            val bgColor = if (isSelected) Color(0xFF160A0D) else Color(0xFF080808)
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .border(BorderStroke(1.dp, borderColor), RoundedCornerShape(8.dp))
+                    .background(bgColor)
+                    .clickable { onSelectType(type) }
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = when (type) {
+                            TurnProviderType.DIRECT_WEBRTC -> "Direct"
+                            TurnProviderType.VK_CALLS -> "VK Calls"
+                            TurnProviderType.JAZZ -> "SaluteJazz"
+                            TurnProviderType.STANDARD_TURN -> "TURN"
+                        },
+                        fontSize = 10.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = OledTheme.typography.sans,
+                        color = if (isSelected) OledTheme.colors.textPrimary else OledTheme.colors.textSecondary,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = type.meshLabel,
+                        fontSize = 7.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = OledTheme.typography.mono,
+                        color = if (isSelected) OledTheme.colors.rose else OledTheme.colors.textMuted,
+                        letterSpacing = 0.5.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }

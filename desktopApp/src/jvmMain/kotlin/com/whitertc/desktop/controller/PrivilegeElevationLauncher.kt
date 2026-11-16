@@ -4,6 +4,7 @@ import java.io.File
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
 import java.nio.channels.SocketChannel
+import java.util.Base64
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -85,28 +86,69 @@ object PrivilegeElevationLauncher {
     }
 
     fun findDaemonBinary(onProgress: (String) -> Unit = {}): File? {
+        val os = System.getProperty("os.name", "").lowercase(Locale.ROOT)
+        val isWindows = os.contains("win")
         val userDir = File(System.getProperty("user.dir", "."))
-        val candidateBinaries = listOf(
-            File(userDir, "daemon/build/install/daemon/bin/daemon"),
-            File(userDir.parentFile ?: userDir, "daemon/build/install/daemon/bin/daemon"),
-            File("/mnt/dev_nvme/dev/White Proxy/daemon/build/install/daemon/bin/daemon"),
-            File("/mnt/dev_nvme/dev/WhiteRTC/daemon/build/install/daemon/bin/daemon"),
-            File("/opt/whiteproxy/bin/daemon"),
-            File("/usr/local/bin/daemon")
-        )
+        val runningDir = runCatching {
+            val cs = PrivilegeElevationLauncher::class.java.protectionDomain?.codeSource?.location
+            if (cs != null) {
+                val f = File(cs.toURI())
+                if (f.isFile) f.parentFile?.parentFile else f
+            } else null
+        }.getOrNull()
 
-        val existing = candidateBinaries.firstOrNull { it.exists() && it.canExecute() }
+        val candidateBinaries = if (isWindows) {
+            listOfNotNull(
+                File(userDir, "daemon/build/install/daemon/bin/daemon.bat"),
+                File(userDir.parentFile ?: userDir, "daemon/build/install/daemon/bin/daemon.bat"),
+                runningDir?.let { File(it, "app/resources/daemon/bin/daemon.bat") },
+                runningDir?.let { File(it, "resources/daemon/bin/daemon.bat") },
+                runningDir?.let { File(it, "daemon/bin/daemon.bat") },
+                runningDir?.let { File(it, "daemon/build/install/daemon/bin/daemon.bat") },
+                File("C:\\Program Files\\WhiteProxy\\app\\resources\\daemon\\bin\\daemon.bat"),
+                File("C:\\Program Files\\WhiteProxy\\white-proxy-daemon.bat"),
+                File("C:\\Program Files\\WhiteProxy\\daemon\\bin\\daemon.bat"),
+                File("C:\\Program Files\\WhiteRTC\\app\\resources\\daemon\\bin\\daemon.bat"),
+                File("C:\\Program Files\\WhiteRTC\\white-proxy-daemon.bat"),
+                File("C:\\Program Files\\WhiteRTC\\daemon\\bin\\daemon.bat"),
+                File("C:\\baza\\whitertc\\app\\resources\\daemon\\bin\\daemon.bat"),
+                File("C:\\baza\\whitertc\\daemon\\bin\\daemon.bat"),
+                File(userDir, "daemon/bin/daemon.bat"),
+                File(userDir.parentFile ?: userDir, "daemon/bin/daemon.bat")
+            )
+        } else {
+            listOfNotNull(
+                File(userDir, "daemon/build/install/daemon/bin/daemon"),
+                File(userDir.parentFile ?: userDir, "daemon/build/install/daemon/bin/daemon"),
+                runningDir?.let { File(it, "app/resources/daemon/bin/daemon") },
+                runningDir?.let { File(it, "resources/daemon/bin/daemon") },
+                runningDir?.let { File(it, "bin/daemon") },
+                File("/mnt/dev_nvme/dev/White Proxy/daemon/build/install/daemon/bin/daemon"),
+                File("/mnt/dev_nvme/dev/WhiteRTC/daemon/build/install/daemon/bin/daemon"),
+                File("/opt/whiteproxy/bin/daemon"),
+                File("/usr/local/bin/daemon")
+            )
+        }
+
+        val existing = candidateBinaries.firstOrNull { it.exists() && (isWindows || it.canExecute()) }
         if (existing != null) return existing
 
         logger.info("Daemon binary not found in candidate paths, compiling via :daemon:installDist...")
         onProgress("Compiling daemon binary (:daemon:installDist)...")
 
-        val gradlewFiles = listOf(
-            File(userDir, "gradlew"),
-            File(userDir.parentFile ?: userDir, "gradlew"),
-            File("/mnt/dev_nvme/dev/White Proxy/gradlew"),
-            File("/mnt/dev_nvme/dev/WhiteRTC/gradlew")
-        )
+        val gradlewFiles = if (isWindows) {
+            listOf(
+                File(userDir, "gradlew.bat"),
+                File(userDir.parentFile ?: userDir, "gradlew.bat")
+            )
+        } else {
+            listOf(
+                File(userDir, "gradlew"),
+                File(userDir.parentFile ?: userDir, "gradlew"),
+                File("/mnt/dev_nvme/dev/White Proxy/gradlew"),
+                File("/mnt/dev_nvme/dev/WhiteRTC/gradlew")
+            )
+        }
         val gradlew = gradlewFiles.firstOrNull { it.exists() } ?: return null
 
         return runCatching {
@@ -116,7 +158,7 @@ object PrivilegeElevationLauncher {
                 .start()
             val code = buildProc.waitFor()
             if (code == 0) {
-                candidateBinaries.firstOrNull { it.exists() && it.canExecute() }
+                candidateBinaries.firstOrNull { it.exists() && (isWindows || it.canExecute()) }
             } else {
                 null
             }
@@ -125,8 +167,10 @@ object PrivilegeElevationLauncher {
 
     fun getDaemonBinaryTimestamp(): Long? {
         val binary = findDaemonBinary() ?: return null
-        val jar = File(binary.parentFile?.parentFile, "lib/daemon-1.0.0.jar")
-        return if (jar.exists()) jar.lastModified() else binary.lastModified()
+        val libDir = File(binary.parentFile?.parentFile, "lib")
+        val daemonJar = libDir.listFiles { _, name -> name.startsWith("daemon-") && name.endsWith(".jar") }
+            ?.maxByOrNull { it.lastModified() }
+        return daemonJar?.lastModified() ?: binary.lastModified()
     }
 
     private fun runElevatedCommand(
@@ -210,49 +254,77 @@ object PrivilegeElevationLauncher {
     }
 
     private suspend fun elevateWindows(onProgress: (String) -> Unit): Boolean {
-        onProgress("Requesting Windows Administrator privileges (UAC)...")
-        val userDir = File(System.getProperty("user.dir", "."))
-        val candidateBatch = listOf(
-            File(userDir, "daemon/build/install/daemon/bin/daemon.bat"),
-            File(userDir.parentFile ?: userDir, "daemon/build/install/daemon/bin/daemon.bat"),
-            File("C:\\Program Files\\WhiteProxy\\white-proxy-daemon.bat")
-        ).firstOrNull { it.exists() } ?: return false
+        if (hasSocket()) {
+            logger.info("Daemon socket is already active.")
+            return true
+        }
 
-        logger.info("Launching Windows daemon with UAC elevation: ${candidateBatch.absolutePath}")
+        onProgress("Requesting Windows Administrator privileges (UAC)...")
+        val candidateBatch = findDaemonBinary(onProgress) ?: run {
+            logger.error("Could not find or build Windows daemon batch script.")
+            return false
+        }
+
+        val javaHome = System.getProperty("java.home", "").trim()
+        val workingDir = candidateBatch.parentFile?.parentFile ?: candidateBatch.parentFile
+        val logFile = File(System.getProperty("java.io.tmpdir"), "whitertc-daemon.log")
+        runCatching { logFile.delete() }
+
+        val psScript = buildString {
+            appendLine("\$OutputEncoding = [System.Text.Encoding]::UTF8")
+            appendLine("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8")
+            appendLine("Get-CimInstance Win32_Process | Where-Object { (\$_.CommandLine -match 'com\\.whitertc\\.daemon\\.Main|daemon\\.bat') -and (\$_.ProcessId -ne \$PID) } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }")
+            if (javaHome.isNotBlank()) {
+                appendLine("\$env:JAVA_HOME = '$javaHome'")
+            }
+            appendLine("Set-Location '${workingDir.absolutePath}'")
+            appendLine("& '${candidateBatch.absolutePath}' *> '${logFile.absolutePath}'")
+        }
+
+        val encoded = Base64.getEncoder().encodeToString(psScript.toByteArray(Charsets.UTF_16LE))
+
+        logger.info("Launching Windows daemon with UAC elevation: ${candidateBatch.absolutePath} (JAVA_HOME=$javaHome, logFile=${logFile.absolutePath})")
         val proc = ProcessBuilder(
             "powershell",
+            "-NoProfile",
+            "-NonInteractive",
             "-Command",
-            "Start-Process",
-            "\"${candidateBatch.absolutePath}\"",
-            "-Verb",
-            "RunAs",
-            "-WindowStyle",
-            "Hidden"
+            "Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', '$encoded' -Verb RunAs"
         ).start()
         proc.waitFor()
-        return waitForSocket()
+        return waitForSocket(timeoutSec = 20, logFile = logFile)
     }
 
     private fun hasSocket(): Boolean {
-        val paths = listOf("/run/whiteproxy/daemon.sock", "/tmp/whiteproxy_daemon.sock")
-        for (p in paths) {
-            val file = File(p)
+        val os = System.getProperty("os.name", "").lowercase(Locale.ROOT)
+        val files = if (os.contains("win")) {
+            val programData = System.getenv("ProgramData") ?: "C:\\ProgramData"
+            listOf(
+                File(File(programData, "WhiteRTC"), "daemon.sock"),
+                File(File(System.getProperty("java.io.tmpdir"), "WhiteRTC"), "daemon.sock")
+            )
+        } else {
+            listOf(
+                File("/run/whiteproxy/daemon.sock"),
+                File("/tmp/whiteproxy_daemon.sock")
+            )
+        }
+        for (file in files) {
             if (!file.exists()) continue
             try {
                 SocketChannel.open(StandardProtocolFamily.UNIX).use { ch ->
                     ch.configureBlocking(true)
-                    ch.connect(UnixDomainSocketAddress.of(p))
+                    ch.connect(UnixDomainSocketAddress.of(file.toPath()))
                     return true
                 }
-            } catch (_: Exception) {
-                // Stale dead socket: process not listening, delete dead file
-                file.delete()
+            } catch (e: Exception) {
+                logger.debug("Socket probe to {} failed: {}", file.absolutePath, e.message)
             }
         }
         return false
     }
 
-    private suspend fun waitForSocket(timeoutSec: Int = 10): Boolean {
+    private suspend fun waitForSocket(timeoutSec: Int = 10, logFile: File? = null): Boolean {
         val deadline = System.currentTimeMillis() + (timeoutSec * 1000L)
         while (System.currentTimeMillis() < deadline) {
             if (hasSocket()) {
@@ -260,9 +332,25 @@ object PrivilegeElevationLauncher {
                 delay(300)
                 return true
             }
-            delay(250)
+            delay(300)
         }
-        logger.warn("Daemon socket did not appear within $timeoutSec seconds.")
+        val daemonLog = readDaemonLog(logFile)
+        if (!daemonLog.isNullOrBlank()) {
+            logger.warn("Daemon socket did not appear within $timeoutSec seconds. Daemon stdout/stderr log:\n$daemonLog")
+        } else {
+            logger.warn("Daemon socket did not appear within $timeoutSec seconds. (Log file empty or missing: ${logFile?.absolutePath})")
+        }
         return false
+    }
+
+    private fun readDaemonLog(file: File?): String? {
+        if (file == null || !file.exists()) return null
+        return runCatching {
+            file.readText(Charsets.UTF_8)
+        }.getOrElse {
+            runCatching {
+                file.readText(Charsets.UTF_16LE)
+            }.getOrNull()
+        }
     }
 }

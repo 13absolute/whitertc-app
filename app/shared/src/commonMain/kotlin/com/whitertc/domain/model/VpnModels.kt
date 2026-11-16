@@ -47,9 +47,10 @@ enum class TurnProviderType(
     val placeholder: String,
     val meshLabel: String
 ) {
-    VK_CALLS("vk_calls", "VK TURN", "https://vk.com/call/join/...", "BACKUP"),
-    STANDARD_TURN("standard_turn", "TURN RFC 5766", "turn://user:pass@host:port", "BACKUP"),
-    DIRECT_WEBRTC("direct_webrtc", "Main Server", "vps.example.com", "MAIN");
+    VK_CALLS("vk_calls", "VK TURN", "https://vk.com/call/join/...", "CONSTRAINED"),
+    JAZZ("jazz", "SaluteJazz TURN", "https://salutejazz.ru/calls/...", "BALANCED"),
+    STANDARD_TURN("standard_turn", "TURN RFC 5766", "turn://user:pass@host:port", "PERFORMANCE"),
+    DIRECT_WEBRTC("direct_webrtc", "Main Server", "vps.example.com", "DIRECT");
 
     companion object {
         fun fromId(id: String?): TurnProviderType {

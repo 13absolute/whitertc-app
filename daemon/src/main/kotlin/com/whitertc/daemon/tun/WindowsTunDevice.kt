@@ -80,7 +80,8 @@ interface WintunLibrary : Library {
 class WindowsTunDevice(
     override val name: String = "WhiteRTC",
     private val tunnelSubnet: String = "10.8.0.2/24",
-    private val mtu: Int = WebRtcMimicFramer.RECOMMENDED_TUN_MTU
+    private val mtu: Int = WebRtcMimicFramer.RECOMMENDED_TUN_MTU,
+    private val remoteServerHost: String? = null
 ) : TunDevice {
 
     private val logger = LoggerFactory.getLogger(WindowsTunDevice::class.java)
@@ -90,10 +91,15 @@ class WindowsTunDevice(
     private val dnsManager = WindowsDnsManager()
     private val routingManager = WindowsRoutingManager(adapterName = name, gatewayIp = "10.8.0.1")
 
+    private val routesInstalled = AtomicBoolean(false)
+
     private var adapterHandle: Pointer? = null
     private var sessionHandle: Pointer? = null
 
     init {
+        // Pre-cache physical interface index before any adapter setup or route modification
+        routingManager.resolvePhysicalInterfaceIndex()
+
         logger.info("Initializing Wintun adapter '$name'...")
         val adapter = wintun.WintunCreateAdapter(
             WString(name),
@@ -110,8 +116,6 @@ class WindowsTunDevice(
         sessionHandle = session
 
         configureWindowsNetwork()
-        dnsManager.configureSecureDns()
-        routingManager.installSplitDefaultRoutes()
     }
 
     private fun configureWindowsNetwork() {
@@ -173,10 +177,26 @@ class WindowsTunDevice(
         routingManager.bindSocketToPhysicalInterface(channel)
     }
 
+    override fun onUnderlayReady(): Boolean {
+        if (isClosed.get()) return false
+        if (routesInstalled.compareAndSet(false, true)) {
+            logger.info("Underlay network ready, installing Windows secure DNS and split-default routing...")
+            dnsManager.configureSecureDns()
+            routingManager.installSplitDefaultRoutes(remoteServerHost)
+        }
+        return true
+    }
+
+    fun handleUnderlayChange(): Boolean {
+        return routingManager.checkAndHandleUnderlayChange()
+    }
+
     override fun close() {
         if (isClosed.compareAndSet(false, true)) {
-            routingManager.removeSplitDefaultRoutes()
-            dnsManager.removeSecureDns()
+            if (routesInstalled.getAndSet(false)) {
+                routingManager.removeSplitDefaultRoutes()
+                dnsManager.removeSecureDns()
+            }
 
             sessionHandle?.let {
                 wintun.WintunEndSession(it)

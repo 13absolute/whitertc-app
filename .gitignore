@@ -39,3 +39,6 @@ __pycache__/
 *.keystore
 keystore.properties
 signing.properties
+
+# Build-time packaged resources
+desktopApp/appResources/

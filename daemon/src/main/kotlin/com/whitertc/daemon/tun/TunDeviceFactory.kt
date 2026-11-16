@@ -24,7 +24,8 @@ object TunDeviceFactory {
     fun create(
         interfaceName: String = "tun0",
         tunnelSubnet: String = "10.8.0.2/24",
-        mtu: Int = WebRtcMimicFramer.RECOMMENDED_TUN_MTU
+        mtu: Int = WebRtcMimicFramer.RECOMMENDED_TUN_MTU,
+        remoteServerHost: String? = null
     ): TunDevice {
         val os = System.getProperty("os.name", "").lowercase(Locale.ROOT)
         return when {
@@ -36,7 +37,8 @@ object TunDeviceFactory {
             os.contains("win") -> WindowsTunDevice(
                 name = if (interfaceName == "tun0") "WhiteRTC" else interfaceName,
                 tunnelSubnet = tunnelSubnet,
-                mtu = mtu
+                mtu = mtu,
+                remoteServerHost = remoteServerHost
             )
             else -> throw UnsupportedOperationException("Unsupported OS: $os. Only Linux and Windows are supported.")
         }

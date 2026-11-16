@@ -7,7 +7,7 @@
     <root level="INFO">
         <appender-ref ref="STDOUT"/>
     </root>
-    <logger name="com.whitertc" level="DEBUG"/>
+    <logger name="com.whitertc" level="INFO"/>
     <logger name="io.netty" level="WARN"/>
     <logger name="io.ktor" level="INFO"/>
 </configuration>

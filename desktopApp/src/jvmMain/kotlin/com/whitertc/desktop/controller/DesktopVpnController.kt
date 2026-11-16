@@ -1,5 +1,8 @@
 package com.whitertc.desktop.controller
 
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -12,6 +15,7 @@ import com.whitertc.core.ipc.IpcCommand
 import com.whitertc.core.ipc.IpcEvent
 import com.whitertc.core.ipc.IpcTurnSession
 import com.whitertc.core.ipc.IpcVpnConfig
+import com.whitertc.core.provider.RelayProviderRegistry
 import com.whitertc.core.turn.ResolvedTurnSession
 import com.whitertc.desktop.ipc.DesktopIpcClient
 import com.whitertc.domain.model.ChannelMediaType
@@ -39,6 +43,7 @@ class DesktopVpnController(
 
     fun start() {
         logger.info("Starting DesktopVpnController...")
+        startDaemonLogTail()
         ipcClient.start()
 
         // 1. Listen for events from daemon
@@ -130,7 +135,9 @@ class DesktopVpnController(
         }
 
         val config = requestedConfig
-        val hasRelay = (config.providerType == TurnProviderType.VK_CALLS || config.providerType == TurnProviderType.STANDARD_TURN) && config.signalingSource.isNotBlank()
+        val registeredProvider = RelayProviderRegistry.get(config.providerType.id)
+        val hasRelay = config.providerType != TurnProviderType.DIRECT_WEBRTC &&
+            (config.signalingSource.isNotBlank() || (registeredProvider != null && registeredProvider.canHandle(config.signalingSource)))
         val effectiveMode = when (config.routingMode) {
             RoutingMode.DIRECT_ONLY -> WhiteRtcConfig.MODE_DIRECT
             RoutingMode.RELAY_ONLY -> if (hasRelay) WhiteRtcConfig.MODE_TURN else WhiteRtcConfig.MODE_DIRECT
@@ -139,7 +146,7 @@ class DesktopVpnController(
         val isDirect = effectiveMode == WhiteRtcConfig.MODE_DIRECT || !hasRelay
         var resolvedSessions = emptyList<ResolvedTurnSession>()
 
-        if (!isDirect && config.signalingSource.isNotBlank()) {
+        if (!isDirect && (config.signalingSource.isNotBlank() || (registeredProvider != null && registeredProvider.canHandle(config.signalingSource)))) {
             vpnStateRepository.updateStatus(
                 VpnStatus.Connecting("Acquiring ${config.providerType.displayName} sessions...")
             )
@@ -147,7 +154,7 @@ class DesktopVpnController(
                 resolvedSessions = turnSignalingRepository.resolveMultiple(
                     providerType = config.providerType,
                     source = config.signalingSource.trim(),
-                    count = config.parallelChannels,
+                    count = 1,
                     onProgress = { resolved, total, stage ->
                         controllerScope.launch {
                             vpnStateRepository.updateStatus(
@@ -203,6 +210,7 @@ class DesktopVpnController(
             routingMode = config.routingMode.id,
             routingPreset = config.routingPreset.id,
             providerType = if (isDirect) WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC else config.providerType.id,
+            signalingSource = if (isDirect) "" else config.signalingSource,
             fallbackOnAnyFailure = config.fallbackOnAnyFailure,
             seamlessMigrationEnabled = config.seamlessMigrationEnabled,
             directProbeIntervalMs = activeTpl.probeIntervalMs,
@@ -235,6 +243,16 @@ class DesktopVpnController(
                     VpnStatus.Connecting("Updating WhiteRTC daemon to new version...")
                 )
                 ipcClient.sendCommand(IpcCommand.Restart(reason = "binary_updated"))
+                if (System.getProperty("os.name", "").lowercase(Locale.ROOT).contains("win")) {
+                    controllerScope.launch {
+                        delay(600L)
+                        PrivilegeElevationLauncher.elevateAndStartDaemon { stage ->
+                            controllerScope.launch {
+                                vpnStateRepository.updateStatus(VpnStatus.Connecting(stage))
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -248,6 +266,66 @@ class DesktopVpnController(
             logger.warn("Error sending Disconnect command during shutdown: ${e.message}")
         } finally {
             close()
+        }
+    }
+
+    private fun startDaemonLogTail() {
+        controllerScope.launch(Dispatchers.IO) {
+            val logFile = File(System.getProperty("java.io.tmpdir"), "whitertc-daemon.log")
+            var lastPos = 0L
+            val maxLogSizeBytes = 10L * 1024L * 1024L // 10 MB cap
+
+            while (isActive) {
+                if (logFile.exists()) {
+                    try {
+                        val len = logFile.length()
+                        if (len < lastPos) {
+                            lastPos = 0L
+                        }
+                        if (len > lastPos) {
+                            RandomAccessFile(logFile, "r").use { raf ->
+                                raf.seek(lastPos)
+                                val toRead = (len - lastPos).toInt()
+                                val bytes = ByteArray(toRead)
+                                raf.readFully(bytes)
+                                lastPos = len
+                                val isUtf16 = (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) ||
+                                        (bytes.size >= 4 && bytes[1] == 0.toByte() && bytes[3] == 0.toByte())
+                                val text = if (isUtf16) {
+                                    String(bytes, Charsets.UTF_16LE)
+                                } else {
+                                    String(bytes, Charsets.UTF_8)
+                                }.replace("\uFEFF", "")
+
+                                for (line in text.lines()) {
+                                    val trimmed = line.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        logger.info("[DAEMON] {}", trimmed)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Keep file size capped at 10 MB by truncating to latest 2 MB if exceeded
+                        if (len > maxLogSizeBytes) {
+                            runCatching {
+                                val retainBytes = 2L * 1024L * 1024L
+                                val buffer = ByteArray(retainBytes.toInt())
+                                RandomAccessFile(logFile, "rw").use { raf ->
+                                    raf.seek(len - retainBytes)
+                                    raf.readFully(buffer)
+                                    raf.setLength(0L)
+                                    raf.seek(0L)
+                                    raf.write(buffer)
+                                }
+                                lastPos = retainBytes
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                delay(200L)
+            }
         }
     }
 

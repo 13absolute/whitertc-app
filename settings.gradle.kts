@@ -37,3 +37,12 @@ include(":app:androidApp")
 include(":app:shared")
 include(":desktopApp")
 include(":daemon")
+
+val coreDir = file("../whitertc-core")
+if (coreDir.exists()) {
+    includeBuild(coreDir) {
+        dependencySubstitution {
+            substitute(module("com.github.13absolute.whitertc-core:core")).using(project(":core"))
+        }
+    }
+}

@@ -60,6 +60,7 @@ class ConnectVpnUseCase(
         val stageMsg = when (config.providerType) {
             TurnProviderType.DIRECT_WEBRTC -> "Initializing direct WebRTC tunnel"
             TurnProviderType.VK_CALLS -> "Initializing VK Calls tunnel"
+            TurnProviderType.JAZZ -> "Initializing SaluteJazz tunnel"
             TurnProviderType.STANDARD_TURN -> "Initializing TURN tunnel"
         }
         vpnStateRepository.updateStatus(VpnStatus.Connecting(stageMsg))

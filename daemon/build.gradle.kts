@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.whitertc"
-version = "1.0.1"
+version = "1.0.7"
 
 application {
     mainClass.set("com.whitertc.daemon.MainKt")

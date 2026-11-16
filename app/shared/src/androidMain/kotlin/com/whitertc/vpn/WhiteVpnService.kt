@@ -925,7 +925,10 @@ private class AndroidTunDevice(
 }
 
 private fun VpnConfig.toWhiteRtcConfig(): WhiteRtcConfig {
-    val hasRelay = (providerType == TurnProviderType.VK_CALLS || providerType == TurnProviderType.STANDARD_TURN) && signalingSource.isNotBlank()
+    val registeredProvider = RelayProviderRegistry.get(providerType.id)
+    val hasRelay = providerType != TurnProviderType.DIRECT_WEBRTC && (
+        signalingSource.isNotBlank() || (registeredProvider != null && registeredProvider.canHandle(signalingSource))
+    )
     val effectiveMode = when (routingMode) {
         RoutingMode.DIRECT_ONLY -> WhiteRtcConfig.MODE_DIRECT
         RoutingMode.RELAY_ONLY -> if (hasRelay) WhiteRtcConfig.MODE_TURN else WhiteRtcConfig.MODE_DIRECT

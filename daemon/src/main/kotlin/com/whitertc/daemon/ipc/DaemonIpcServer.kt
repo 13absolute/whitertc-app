@@ -82,9 +82,19 @@ class DaemonIpcServer(
         server.bind(address)
         serverChannel = server
 
-        // Allow unprivileged desktop clients to read/write socket
-        runCatching {
-            Files.setPosixFilePermissions(socketPath, PosixFilePermissions.fromString("rw-rw-rw-"))
+        val os = System.getProperty("os.name", "").lowercase()
+        if (os.contains("win")) {
+            // On Windows, grant Everyone (*S-1-1-0) FullControl so unprivileged desktop GUI clients can connect
+            runCatching {
+                val parentDir = socketPath.parent?.toFile()?.absolutePath ?: "C:\\ProgramData\\WhiteRTC"
+                ProcessBuilder("cmd", "/c", "icacls \"$parentDir\" /grant *S-1-1-0:(OI)(CI)F /T /Q").start().waitFor()
+                ProcessBuilder("cmd", "/c", "icacls \"${socketPath.toFile().absolutePath}\" /grant *S-1-1-0:F /Q").start().waitFor()
+            }
+        } else {
+            // Allow unprivileged desktop clients to read/write socket on POSIX
+            runCatching {
+                Files.setPosixFilePermissions(socketPath, PosixFilePermissions.fromString("rw-rw-rw-"))
+            }
         }
 
         logger.info("Daemon IPC Server listening on AF_UNIX: $socketPath")

@@ -36,7 +36,7 @@ koinCompiler {
     strictSafety = true
 }
 
-val desktopVersionName = "1.0.1"
+val desktopVersionName = "1.0.7"
 
 compose.desktop {
     application {
@@ -78,10 +78,48 @@ compose.desktop {
                 upgradeUuid = "6c810d29-a1b2-4d53-93fb-98cb9b6cb592"
                 iconFile.set(project.file("src/jvmMain/resources/icons/app_icon.ico"))
             }
+            appResourcesRootDir.set(project.file("appResources"))
         }
     }
 }
 
-tasks.matching { it.name == "run" || it.name == "runDistributable" }.configureEach {
+val syncDaemonToAppResources by tasks.registering(Sync::class) {
     dependsOn(":daemon:installDist")
+    from(project.file("../daemon/build/install/daemon"))
+    into(project.file("appResources/windows/daemon"))
+}
+
+tasks.matching { it.name == "run" || it.name == "runDistributable" || it.name.startsWith("package") || it.name == "prepareAppResources" }.configureEach {
+    dependsOn(":daemon:installDist")
+}
+
+tasks.matching { it.name == "prepareAppResources" }.configureEach {
+    dependsOn(syncDaemonToAppResources)
+}
+
+tasks.matching { it.name == "createRuntimeImage" }.configureEach {
+    doLast {
+        val javaExe = File(System.getProperty("java.home"), "bin/java.exe")
+        if (javaExe.exists()) {
+            val runtimeBins = listOf(
+                project.file("build/compose/tmp/main/runtime/bin"),
+                project.file("build/compose/binaries/main/app/WhiteProxy/runtime/bin")
+            )
+            for (binDir in runtimeBins) {
+                if (binDir.exists()) {
+                    javaExe.copyTo(File(binDir, "java.exe"), overwrite = true)
+                }
+            }
+        }
+    }
+}
+
+tasks.matching { it.name.startsWith("package") }.configureEach {
+    doFirst {
+        val javaExe = File(System.getProperty("java.home"), "bin/java.exe")
+        val runtimeBin = project.file("build/compose/tmp/main/runtime/bin")
+        if (javaExe.exists() && runtimeBin.exists()) {
+            javaExe.copyTo(File(runtimeBin, "java.exe"), overwrite = true)
+        }
+    }
 }
