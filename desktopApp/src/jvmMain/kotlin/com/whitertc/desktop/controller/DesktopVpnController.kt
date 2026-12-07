@@ -135,18 +135,21 @@ class DesktopVpnController(
         }
 
         val config = requestedConfig
+        val isDnsMode = config.providerType == TurnProviderType.DNS_TUNNEL || config.routingMode == RoutingMode.DNS_ONLY
         val registeredProvider = RelayProviderRegistry.get(config.providerType.id)
-        val hasRelay = config.providerType != TurnProviderType.DIRECT_WEBRTC &&
+        val hasRelay = !isDnsMode &&
+            config.providerType != TurnProviderType.DIRECT_WEBRTC &&
             (config.signalingSource.isNotBlank() || (registeredProvider != null && registeredProvider.canHandle(config.signalingSource)))
-        val effectiveMode = when (config.routingMode) {
-            RoutingMode.DIRECT_ONLY -> WhiteRtcConfig.MODE_DIRECT
-            RoutingMode.RELAY_ONLY -> if (hasRelay) WhiteRtcConfig.MODE_TURN else WhiteRtcConfig.MODE_DIRECT
-            RoutingMode.BY_TEMPLATE -> if (hasRelay) WhiteRtcConfig.MODE_AUTO else WhiteRtcConfig.MODE_DIRECT
+        val effectiveMode = when {
+            isDnsMode -> WhiteRtcConfig.MODE_DNS
+            config.routingMode == RoutingMode.DIRECT_ONLY -> WhiteRtcConfig.MODE_DIRECT
+            config.routingMode == RoutingMode.RELAY_ONLY -> if (hasRelay) WhiteRtcConfig.MODE_TURN else WhiteRtcConfig.MODE_DIRECT
+            else -> if (hasRelay) WhiteRtcConfig.MODE_AUTO else WhiteRtcConfig.MODE_DIRECT
         }
-        val isDirect = effectiveMode == WhiteRtcConfig.MODE_DIRECT || !hasRelay
+        val isDirect = !isDnsMode && (effectiveMode == WhiteRtcConfig.MODE_DIRECT || !hasRelay)
         var resolvedSessions = emptyList<ResolvedTurnSession>()
 
-        if (!isDirect && (config.signalingSource.isNotBlank() || (registeredProvider != null && registeredProvider.canHandle(config.signalingSource)))) {
+        if (!isDnsMode && !isDirect && (config.signalingSource.isNotBlank() || (registeredProvider != null && registeredProvider.canHandle(config.signalingSource)))) {
             vpnStateRepository.updateStatus(
                 VpnStatus.Connecting("Acquiring ${config.providerType.displayName} sessions...")
             )
@@ -209,13 +212,23 @@ class DesktopVpnController(
             connectionMode = effectiveMode,
             routingMode = config.routingMode.id,
             routingPreset = config.routingPreset.id,
-            providerType = if (isDirect) WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC else config.providerType.id,
-            signalingSource = if (isDirect) "" else config.signalingSource,
+            providerType = when {
+                isDnsMode -> WhiteRtcConfig.PROVIDER_DNS_TUNNEL
+                isDirect -> WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC
+                else -> config.providerType.id
+            },
+            signalingSource = if (isDirect || isDnsMode) "" else config.signalingSource,
             fallbackOnAnyFailure = config.fallbackOnAnyFailure,
             seamlessMigrationEnabled = config.seamlessMigrationEnabled,
             directProbeIntervalMs = activeTpl.probeIntervalMs,
             unreachableHosts = activeTpl.unreachableHosts,
-            reachableHosts = activeTpl.reachableHosts
+            reachableHosts = activeTpl.reachableHosts,
+            dnsDomain = config.dnsDomain,
+            dnsResolvers = config.dnsResolvers,
+            dnsStealthLabels = config.dnsStealthLabels,
+            dnsMaxQps = config.dnsMaxQps,
+            dnsAutoScan = config.dnsAutoScan,
+            dnsSyncUrl = config.dnsSyncUrl
         )
 
         logger.info("Sending Connect command to daemon (${ipcSessions.size} TURN sessions, mode=$effectiveMode, isDirectWebRtc=$isDirect)...")

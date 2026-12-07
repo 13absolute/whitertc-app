@@ -19,6 +19,7 @@ import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.provider.Settings
 import com.whitertc.core.logging.WhiteLogger
+import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
@@ -39,6 +40,7 @@ import kotlinx.coroutines.withContext
 import com.whitertc.core.buffer.BufferView
 import com.whitertc.core.client.WhiteRtcClient
 import com.whitertc.core.config.WhiteRtcConfig
+import com.whitertc.core.dns.FileDnsResolverCache
 import com.whitertc.core.engine.TunnelStatus
 import com.whitertc.core.transport.JvmNioUdpSocketChannel
 import com.whitertc.core.transport.UdpSocketChannel
@@ -345,10 +347,12 @@ class WhiteVpnService : VpnService(), KoinComponent {
                 }
             )
 
+            val dnsCache = FileDnsResolverCache(File(applicationContext.filesDir, "dns_resolvers_cache.json"))
             val client = WhiteRtcClient.create(
                 config = config.toWhiteRtcConfig(),
                 tunDevice = tunDevice,
                 socketFactory = socketFactory,
+                dnsResolverCache = dnsCache,
                 externalScope = serviceScope
             )
             proxyClient = client
@@ -925,23 +929,30 @@ private class AndroidTunDevice(
 }
 
 private fun VpnConfig.toWhiteRtcConfig(): WhiteRtcConfig {
+    val isDnsMode = providerType == TurnProviderType.DNS_TUNNEL || routingMode == RoutingMode.DNS_ONLY
     val registeredProvider = RelayProviderRegistry.get(providerType.id)
-    val hasRelay = providerType != TurnProviderType.DIRECT_WEBRTC && (
-        signalingSource.isNotBlank() || (registeredProvider != null && registeredProvider.canHandle(signalingSource))
-    )
-    val effectiveMode = when (routingMode) {
-        RoutingMode.DIRECT_ONLY -> WhiteRtcConfig.MODE_DIRECT
-        RoutingMode.RELAY_ONLY -> if (hasRelay) WhiteRtcConfig.MODE_TURN else WhiteRtcConfig.MODE_DIRECT
-        RoutingMode.BY_TEMPLATE -> if (hasRelay) WhiteRtcConfig.MODE_AUTO else WhiteRtcConfig.MODE_DIRECT
+    val hasRelay = !isDnsMode &&
+        providerType != TurnProviderType.DIRECT_WEBRTC &&
+        (signalingSource.isNotBlank() || (registeredProvider != null && registeredProvider.canHandle(signalingSource)))
+    val effectiveMode = when {
+        isDnsMode -> WhiteRtcConfig.MODE_DNS
+        routingMode == RoutingMode.DIRECT_ONLY -> WhiteRtcConfig.MODE_DIRECT
+        routingMode == RoutingMode.RELAY_ONLY -> if (hasRelay) WhiteRtcConfig.MODE_TURN else WhiteRtcConfig.MODE_DIRECT
+        else -> if (hasRelay) WhiteRtcConfig.MODE_AUTO else WhiteRtcConfig.MODE_DIRECT
+    }
+    val effectiveProvider = when {
+        isDnsMode -> WhiteRtcConfig.PROVIDER_DNS_TUNNEL
+        hasRelay -> providerType.id
+        else -> WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC
     }
     val activeTpl = activeTemplate
     return WhiteRtcConfig(
         serverHost = serverHost,
         serverPorts = serverPorts,
         sharedSecret = sharedSecret,
-        providerType = if (hasRelay) providerType.id else WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC,
+        providerType = effectiveProvider,
         connectionMode = effectiveMode,
-        signalingSource = signalingSource,
+        signalingSource = if (isDnsMode) "" else signalingSource,
         parallelChannels = parallelChannels,
         tunnelSubnet = tunnelSubnet,
         mtu = mtu,
@@ -950,6 +961,12 @@ private fun VpnConfig.toWhiteRtcConfig(): WhiteRtcConfig {
         seamlessMigrationEnabled = seamlessMigrationEnabled,
         directProbeIntervalMs = activeTpl.probeIntervalMs,
         unreachableHosts = activeTpl.unreachableHosts,
-        reachableHosts = activeTpl.reachableHosts
+        reachableHosts = activeTpl.reachableHosts,
+        dnsDomain = dnsDomain,
+        dnsResolvers = dnsResolvers,
+        dnsStealthLabels = dnsStealthLabels,
+        dnsMaxQps = dnsMaxQps,
+        dnsAutoScan = dnsAutoScan,
+        dnsSyncUrl = dnsSyncUrl
     )
 }

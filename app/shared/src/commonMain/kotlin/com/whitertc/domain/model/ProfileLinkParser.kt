@@ -7,6 +7,7 @@ object ProfileLinkParser {
 
     const val DEFAULT_DIRECT_NAME = "Direct"
     const val DEFAULT_VK_NAME = "VK Calls"
+    const val DEFAULT_DNS_NAME = "DNS Tunnel"
 
     fun cleanProfileDisplayName(name: String): String {
         val trimmed = name.trim()
@@ -26,8 +27,15 @@ object ProfileLinkParser {
         val name: String?,
         val signalingSource: String,
         val isVkRelay: Boolean,
+        val isDnsTunnel: Boolean = false,
         val tunnelSubnet: String? = null,
-        val parallelChannels: Int = 8
+        val parallelChannels: Int = 8,
+        val dnsDomain: String = "",
+        val dnsResolvers: List<String> = emptyList(),
+        val dnsStealthLabels: Boolean = false,
+        val dnsMaxQps: Double = 0.0,
+        val dnsAutoScan: Boolean = true,
+        val dnsSyncUrl: String = ""
     )
 
     fun parseServerEndpoint(rawInput: String): ParsedServerEndpoint? {
@@ -88,7 +96,20 @@ object ProfileLinkParser {
                 ?: 8
             val parallelChannels = channelsParam.coerceIn(1, 32)
 
-            val isVk = provider == "vk_calls" || signaling.isNotBlank()
+            val isDns = provider == WhiteRtcConfig.PROVIDER_DNS_TUNNEL ||
+                queryParams["mode"]?.equals(WhiteRtcConfig.MODE_DNS, ignoreCase = true) == true
+            val isVk = !isDns && (provider == "vk_calls" || signaling.isNotBlank())
+            val dnsDomain = queryParams["dns_domain"]?.let { urlDecode(it).trim() }.orEmpty()
+            val dnsResolvers = queryParams["dns_resolvers"]
+                ?.let { urlDecode(it) }
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList()
+            val dnsStealthLabels = queryParams["dns_stealth"] == "1" || queryParams["dns_stealth"].equals("true", ignoreCase = true)
+            val dnsMaxQps = queryParams["dns_max_qps"]?.toDoubleOrNull() ?: 0.0
+            val dnsAutoScan = queryParams["dns_auto_scan"] != "0" && !queryParams["dns_auto_scan"].equals("false", ignoreCase = true)
+            val dnsSyncUrl = queryParams["dns_sync"]?.let { urlDecode(it).trim() }.orEmpty()
 
             return ParsedServerEndpoint(
                 host = host,
@@ -98,8 +119,15 @@ object ProfileLinkParser {
                 name = name,
                 signalingSource = signaling,
                 isVkRelay = isVk,
+                isDnsTunnel = isDns,
                 tunnelSubnet = tunnelSubnet,
-                parallelChannels = parallelChannels
+                parallelChannels = parallelChannels,
+                dnsDomain = dnsDomain,
+                dnsResolvers = dnsResolvers,
+                dnsStealthLabels = dnsStealthLabels,
+                dnsMaxQps = dnsMaxQps,
+                dnsAutoScan = dnsAutoScan,
+                dnsSyncUrl = dnsSyncUrl
             )
         }
 
@@ -130,9 +158,17 @@ object ProfileLinkParser {
 
         // WhiteRTC URI or IP endpoint
         val endpoint = parseServerEndpoint(input) ?: return null
-        val defaultName = if (endpoint.isVkRelay) DEFAULT_VK_NAME else DEFAULT_DIRECT_NAME
+        val defaultName = when {
+            endpoint.isDnsTunnel -> DEFAULT_DNS_NAME
+            endpoint.isVkRelay -> DEFAULT_VK_NAME
+            else -> DEFAULT_DIRECT_NAME
+        }
         val profileName = endpoint.name ?: defaultName
-        val providerType = if (endpoint.isVkRelay) TurnProviderType.VK_CALLS else TurnProviderType.DIRECT_WEBRTC
+        val providerType = when {
+            endpoint.isDnsTunnel -> TurnProviderType.DNS_TUNNEL
+            endpoint.isVkRelay -> TurnProviderType.VK_CALLS
+            else -> TurnProviderType.DIRECT_WEBRTC
+        }
 
         return ConnectionProfile(
             id = "profile_${Clock.System.now().toEpochMilliseconds()}",
@@ -146,7 +182,13 @@ object ProfileLinkParser {
             isActive = false,
             pingMs = 0L,
             tunnelSubnet = endpoint.tunnelSubnet ?: "10.8.0.2/24",
-            parallelChannels = endpoint.parallelChannels
+            parallelChannels = endpoint.parallelChannels,
+            dnsDomain = endpoint.dnsDomain,
+            dnsResolvers = endpoint.dnsResolvers,
+            dnsStealthLabels = endpoint.dnsStealthLabels,
+            dnsMaxQps = endpoint.dnsMaxQps,
+            dnsAutoScan = endpoint.dnsAutoScan,
+            dnsSyncUrl = endpoint.dnsSyncUrl
         )
     }
 
@@ -154,6 +196,7 @@ object ProfileLinkParser {
         val encodedName = urlEncode(profile.name)
         val portsStr = profile.serverPorts.joinToString(",")
         val isVk = profile.providerType == TurnProviderType.VK_CALLS
+        val isDns = profile.providerType == TurnProviderType.DNS_TUNNEL
 
         val queryParts = mutableListOf<String>()
         if (profile.sharedSecret.isNotBlank()) {
@@ -165,13 +208,30 @@ object ProfileLinkParser {
         if (profile.parallelChannels != 8) {
             queryParts.add("channels=${profile.parallelChannels}")
         }
-        if (isVk) {
-            queryParts.add("provider=vk_calls")
-            if (profile.signalingSource.isNotBlank()) {
-                queryParts.add("signaling=${urlEncode(profile.signalingSource)}")
+        when {
+            isDns -> {
+                queryParts.add("provider=${WhiteRtcConfig.PROVIDER_DNS_TUNNEL}")
+                queryParts.add("mode=${WhiteRtcConfig.MODE_DNS}")
             }
-        } else {
-            queryParts.add("provider=direct_webrtc")
+            isVk -> {
+                queryParts.add("provider=vk_calls")
+                if (profile.signalingSource.isNotBlank()) {
+                    queryParts.add("signaling=${urlEncode(profile.signalingSource)}")
+                }
+            }
+            else -> queryParts.add("provider=direct_webrtc")
+        }
+        if (profile.dnsDomain.isNotBlank()) {
+            queryParts.add("dns_domain=${urlEncode(profile.dnsDomain)}")
+            if (profile.dnsResolvers.isNotEmpty()) {
+                queryParts.add("dns_resolvers=${urlEncode(profile.dnsResolvers.joinToString(","))}")
+            }
+            if (profile.dnsStealthLabels) queryParts.add("dns_stealth=1")
+            if (profile.dnsMaxQps > 0.0) queryParts.add("dns_max_qps=${profile.dnsMaxQps}")
+            if (!profile.dnsAutoScan) queryParts.add("dns_auto_scan=0")
+            if (profile.dnsSyncUrl.isNotBlank()) {
+                queryParts.add("dns_sync=${urlEncode(profile.dnsSyncUrl)}")
+            }
         }
         val queryString = queryParts.joinToString("&")
         return "white://${profile.serverHost}:${profile.serverPort}?$queryString#$encodedName"

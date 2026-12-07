@@ -63,6 +63,7 @@ class RoutingRulesViewModel(
                 val preset = when (event.mode) {
                     RoutingMode.DIRECT_ONLY -> RoutingPreset.DIRECT_ONLY
                     RoutingMode.RELAY_ONLY -> RoutingPreset.RELAY_ONLY
+                    RoutingMode.DNS_ONLY -> RoutingPreset.DNS_ONLY
                     RoutingMode.BY_TEMPLATE -> RoutingPreset.ADAPTIVE
                 }
                 _state.update { it.copy(routingMode = event.mode, selectedPreset = preset) }
@@ -72,6 +73,7 @@ class RoutingRulesViewModel(
                 val mode = when (event.preset) {
                     RoutingPreset.DIRECT_ONLY -> RoutingMode.DIRECT_ONLY
                     RoutingPreset.RELAY_ONLY -> RoutingMode.RELAY_ONLY
+                    RoutingPreset.DNS_ONLY -> RoutingMode.DNS_ONLY
                     else -> RoutingMode.BY_TEMPLATE
                 }
                 _state.update { it.copy(selectedPreset = event.preset, routingMode = mode) }

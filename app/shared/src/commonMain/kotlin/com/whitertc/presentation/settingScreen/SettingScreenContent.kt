@@ -80,6 +80,7 @@ import com.composables.icons.lucide.Share2
 import com.composables.icons.lucide.Shield
 import com.composables.icons.lucide.Terminal
 import com.composables.icons.lucide.Trash2
+import com.whitertc.domain.model.RoutingMode
 import com.whitertc.plugin.rememberPluginInstaller
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -509,9 +510,10 @@ fun SettingScreenContent(
                                 color = OledTheme.colors.textPrimary
                             )
                             val badgeText = when (state.routingMode) {
-                                com.whitertc.domain.model.RoutingMode.BY_TEMPLATE -> state.activeTemplateName
-                                com.whitertc.domain.model.RoutingMode.DIRECT_ONLY -> stringResource(Res.string.settings_mode_direct)
-                                com.whitertc.domain.model.RoutingMode.RELAY_ONLY -> stringResource(Res.string.settings_mode_relay)
+                                RoutingMode.BY_TEMPLATE -> state.activeTemplateName
+                                RoutingMode.DIRECT_ONLY -> stringResource(Res.string.settings_mode_direct)
+                                RoutingMode.RELAY_ONLY -> stringResource(Res.string.settings_mode_relay)
+                                RoutingMode.DNS_ONLY -> "DNS"
                             }
                             Text(
                                 text = "·  $badgeText",

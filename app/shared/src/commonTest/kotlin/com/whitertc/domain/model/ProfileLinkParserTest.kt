@@ -109,6 +109,31 @@ class ProfileLinkParserTest {
     }
 
     @Test
+    fun testParseAndGenerateDnsTunnelLinkRoundTrip() {
+        val dnsLink = "white://198.51.100.1:3478?ports=3478,7882&secret=sec123&provider=dns_tunnel&mode=dns&channels=24&dns_domain=t.whitertc.net&dns_resolvers=9.9.9.9,77.88.8.8&dns_stealth=1&dns_sync=http%3A%2F%2F198.51.100.1%3A8085%2Fdns%2Fresolvers#DNS+Backup"
+        val parsed = ProfileLinkParser.parseProfileFromLink(dnsLink)
+
+        assertNotNull(parsed)
+        assertEquals("DNS Backup", parsed.name)
+        assertEquals(TurnProviderType.DNS_TUNNEL, parsed.providerType)
+        assertEquals(24, parsed.parallelChannels)
+        assertEquals("t.whitertc.net", parsed.dnsDomain)
+        assertEquals(listOf("9.9.9.9", "77.88.8.8"), parsed.dnsResolvers)
+        assertTrue(parsed.dnsStealthLabels)
+        assertEquals("http://198.51.100.1:8085/dns/resolvers", parsed.dnsSyncUrl)
+
+        val regenerated = ProfileLinkParser.generateShareLink(parsed)
+        WhiteLinkValidator.assertValidWhiteLink(regenerated)
+        val reparsed = ProfileLinkParser.parseProfileFromLink(regenerated)
+        assertNotNull(reparsed)
+        assertEquals(parsed.providerType, reparsed.providerType)
+        assertEquals(parsed.dnsDomain, reparsed.dnsDomain)
+        assertEquals(parsed.dnsResolvers, reparsed.dnsResolvers)
+        assertEquals(parsed.dnsStealthLabels, reparsed.dnsStealthLabels)
+        assertEquals(parsed.dnsSyncUrl, reparsed.dnsSyncUrl)
+    }
+
+    @Test
     fun testSubscriptionResolverWhiteScheme() {
         val whiteSub = "white://198.51.100.1:3478?ports=3478,7882&sub=sub0123456789abcdef0123456789abcdef#profile"
         val standardWhite = "white://198.51.100.1:3478?ports=3478,7882&secret=xyz#profile"
@@ -170,7 +195,10 @@ class ProfileLinkParserTest {
 }
 
 object WhiteLinkValidator {
-    private val ALLOWED_QUERY_KEYS = setOf("ports", "secret", "provider", "signaling", "channels", "mtu")
+    private val ALLOWED_QUERY_KEYS = setOf(
+        "ports", "secret", "provider", "signaling", "channels", "mtu",
+        "mode", "dns_domain", "dns_resolvers", "dns_stealth", "dns_max_qps", "dns_auto_scan", "dns_sync"
+    )
     private val RFC1918_REGEX = Regex("""\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(?:/\d{1,2})?\b""")
 
     fun assertValidWhiteLink(link: String) {

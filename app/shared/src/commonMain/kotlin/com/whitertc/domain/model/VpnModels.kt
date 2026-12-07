@@ -32,7 +32,8 @@ enum class RoutingMode(
 ) {
     DIRECT_ONLY("direct", "Direct Only", "Direct server connection on maximum speed", "direct"),
     RELAY_ONLY("relay", "Relay Only", "Traffic strictly encapsulated via trusted relay", "turn"),
-    BY_TEMPLATE("template", "By Template", "Direct channel with failover to relay by template rules", "auto");
+    BY_TEMPLATE("template", "By Template", "Direct channel with failover to relay by template rules", "auto"),
+    DNS_ONLY("dns", "DNS Tunnel", "Multi-resolver UDP/53 DNS tunnel fallback", "dns");
 
     companion object {
         fun fromId(id: String?): RoutingMode {
@@ -50,7 +51,8 @@ enum class TurnProviderType(
     VK_CALLS("vk_calls", "VK TURN", "https://vk.com/call/join/...", "CONSTRAINED"),
     JAZZ("jazz", "SaluteJazz TURN", "https://salutejazz.ru/calls/...", "BALANCED"),
     STANDARD_TURN("standard_turn", "TURN RFC 5766", "turn://user:pass@host:port", "PERFORMANCE"),
-    DIRECT_WEBRTC("direct_webrtc", "Main Server", "vps.example.com", "DIRECT");
+    DIRECT_WEBRTC("direct_webrtc", "Main Server", "vps.example.com", "DIRECT"),
+    DNS_TUNNEL("dns_tunnel", "DNS Tunnel", "t.example.com", "DNS");
 
     companion object {
         fun fromId(id: String?): TurnProviderType {
@@ -71,7 +73,13 @@ data class ConnectionProfile(
     val isActive: Boolean,
     val pingMs: Long,
     val tunnelSubnet: String = "10.8.0.2/24",
-    val parallelChannels: Int = 8
+    val parallelChannels: Int = 8,
+    val dnsDomain: String = "",
+    val dnsResolvers: List<String> = emptyList(),
+    val dnsStealthLabels: Boolean = false,
+    val dnsMaxQps: Double = 0.0,
+    val dnsAutoScan: Boolean = true,
+    val dnsSyncUrl: String = ""
 ) {
     val displayName: String
         get() = ProfileLinkParser.cleanProfileDisplayName(name)
@@ -86,6 +94,7 @@ enum class RoutingPreset(
     ADAPTIVE("adaptive", "Adaptive (Default)", "Direct connection with automated relay failover on external segment failures", "auto"),
     DIRECT_ONLY("direct", "Direct Only", "Strictly direct connection without intermediary relays", "direct"),
     RELAY_ONLY("relay", "Stealth Relay", "Continuous tunneling via trusted relays without direct traffic", "turn"),
+    DNS_ONLY("dns", "DNS Tunnel", "Multi-resolver UDP/53 tunnel", "dns"),
     CUSTOM("custom", "Custom", "Manual configuration of thresholds, timeouts and canary hosts", "auto");
 
     companion object {
@@ -123,7 +132,13 @@ data class VpnConfig(
     val fallbackOnAnyFailure: Boolean = false,
     val seamlessMigrationEnabled: Boolean = true,
     val customProbeTimeoutMs: Long = 1500L,
-    val customProbeIntervalMs: Long = 15000L
+    val customProbeIntervalMs: Long = 15000L,
+    val dnsDomain: String = "",
+    val dnsResolvers: List<String> = emptyList(),
+    val dnsStealthLabels: Boolean = false,
+    val dnsMaxQps: Double = 0.0,
+    val dnsAutoScan: Boolean = true,
+    val dnsSyncUrl: String = ""
 ) {
     val activeTemplate: RoutingTemplate
         get() = routingTemplates.firstOrNull { it.id == activeTemplateId } ?: routingTemplates.firstOrNull() ?: DEFAULT_EXAMPLE_TEMPLATE

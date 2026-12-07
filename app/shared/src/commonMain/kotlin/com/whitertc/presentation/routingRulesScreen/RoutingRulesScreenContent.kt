@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.ArrowLeft
+import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Pencil
@@ -184,6 +185,15 @@ fun RoutingRulesScreenContent(
                 icon = Lucide.Server,
                 isSelected = state.routingMode == RoutingMode.RELAY_ONLY,
                 onClick = { onEvent(RoutingRulesEvent.RoutingModeSelected(RoutingMode.RELAY_ONLY)) }
+            )
+
+            // Режим 4: DNS-туннель (аварийный мульти-резолверный UDP/53)
+            ModeSelectCard(
+                title = "DNS Tunnel (UDP/53)",
+                description = "Multi-resolver UDP/53 stream tunnel with automatic resolver scan",
+                icon = Lucide.Globe,
+                isSelected = state.routingMode == RoutingMode.DNS_ONLY,
+                onClick = { onEvent(RoutingRulesEvent.RoutingModeSelected(RoutingMode.DNS_ONLY)) }
             )
 
             // Секция шаблонов (отображается исключительно в режиме BY_TEMPLATE)

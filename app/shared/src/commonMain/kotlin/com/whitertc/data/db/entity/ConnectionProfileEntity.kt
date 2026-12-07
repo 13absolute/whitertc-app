@@ -18,5 +18,11 @@ data class ConnectionProfileEntity(
     val isActive: Boolean,
     val lastPingMs: Long,
     val tunnelSubnet: String = "10.8.0.2/24",
-    val parallelChannels: Int = 8
+    val parallelChannels: Int = 8,
+    val dnsDomain: String = "",
+    val dnsResolvers: String = "",
+    val dnsStealthLabels: Boolean = false,
+    val dnsMaxQps: Double = 0.0,
+    val dnsAutoScan: Boolean = true,
+    val dnsSyncUrl: String = ""
 )

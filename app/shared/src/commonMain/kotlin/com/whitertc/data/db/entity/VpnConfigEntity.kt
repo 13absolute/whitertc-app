@@ -36,5 +36,11 @@ data class VpnConfigEntity(
     val fallbackOnAnyFailure: Boolean = false,
     val seamlessMigrationEnabled: Boolean = true,
     val customProbeTimeoutMs: Long = 1500L,
-    val customProbeIntervalMs: Long = 15000L
+    val customProbeIntervalMs: Long = 15000L,
+    val dnsDomain: String = "",
+    val dnsResolvers: String = "",
+    val dnsStealthLabels: Boolean = false,
+    val dnsMaxQps: Double = 0.0,
+    val dnsAutoScan: Boolean = true,
+    val dnsSyncUrl: String = ""
 )

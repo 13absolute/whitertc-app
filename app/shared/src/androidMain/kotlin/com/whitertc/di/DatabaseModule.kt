@@ -24,6 +24,7 @@ class DatabaseModule {
             name = dbFile.absolutePath
         )
             .setDriver(BundledSQLiteDriver())
+            .addMigrations(AppDatabase.MIGRATION_10_11)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .setQueryCoroutineContext(Dispatchers.IO)
             .build()

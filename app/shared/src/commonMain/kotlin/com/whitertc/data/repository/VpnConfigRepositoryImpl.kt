@@ -67,6 +67,7 @@ class VpnConfigRepositoryImpl(
         val selected = connectionProfileDao.getById(id) ?: return
         val current = vpnConfigDao.getById("default")?.toDomain() ?: VpnConfig.initial()
         val ports = selected.serverPorts.split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..65535 }
+        val dnsResolversList = selected.dnsResolvers.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         val updated = current.copy(
             serverHost = selected.serverHost,
             serverPort = selected.serverPort,
@@ -75,7 +76,13 @@ class VpnConfigRepositoryImpl(
             sharedSecret = selected.sharedSecret,
             serverPorts = if (ports.isNotEmpty()) ports else current.serverPorts,
             tunnelSubnet = if (selected.tunnelSubnet.isNotBlank()) selected.tunnelSubnet else current.tunnelSubnet,
-            parallelChannels = selected.parallelChannels
+            parallelChannels = selected.parallelChannels,
+            dnsDomain = selected.dnsDomain,
+            dnsResolvers = dnsResolversList,
+            dnsStealthLabels = selected.dnsStealthLabels,
+            dnsMaxQps = selected.dnsMaxQps,
+            dnsAutoScan = selected.dnsAutoScan,
+            dnsSyncUrl = selected.dnsSyncUrl
         )
         saveConfig(updated)
     }
@@ -103,7 +110,10 @@ class VpnConfigRepositoryImpl(
                     current.copy(
                         serverHost = "",
                         serverPorts = emptyList(),
-                        signalingSource = ""
+                        signalingSource = "",
+                        dnsDomain = "",
+                        dnsResolvers = emptyList(),
+                        dnsSyncUrl = ""
                     )
                 )
             }
@@ -132,6 +142,7 @@ class VpnConfigRepositoryImpl(
 
     private fun ConnectionProfileEntity.toDomain(): ConnectionProfile {
         val ports = serverPorts.split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..65535 }
+        val resolvers = dnsResolvers.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         return ConnectionProfile(
             id = id,
             name = name,
@@ -144,7 +155,13 @@ class VpnConfigRepositoryImpl(
             isActive = isActive,
             pingMs = lastPingMs,
             tunnelSubnet = tunnelSubnet,
-            parallelChannels = parallelChannels
+            parallelChannels = parallelChannels,
+            dnsDomain = dnsDomain,
+            dnsResolvers = resolvers,
+            dnsStealthLabels = dnsStealthLabels,
+            dnsMaxQps = dnsMaxQps,
+            dnsAutoScan = dnsAutoScan,
+            dnsSyncUrl = dnsSyncUrl
         )
     }
 
@@ -161,7 +178,13 @@ class VpnConfigRepositoryImpl(
             isActive = isActive,
             lastPingMs = pingMs,
             tunnelSubnet = tunnelSubnet,
-            parallelChannels = parallelChannels
+            parallelChannels = parallelChannels,
+            dnsDomain = dnsDomain,
+            dnsResolvers = dnsResolvers.joinToString(","),
+            dnsStealthLabels = dnsStealthLabels,
+            dnsMaxQps = dnsMaxQps,
+            dnsAutoScan = dnsAutoScan,
+            dnsSyncUrl = dnsSyncUrl
         )
     }
 
@@ -169,6 +192,7 @@ class VpnConfigRepositoryImpl(
         val effectiveMtu = if (providerType == TurnProviderType.DIRECT_WEBRTC) minOf(mtu, WebRtcMimicFramer.RECOMMENDED_TUN_MTU) else mtu
         val effectiveChannels = if (providerType == TurnProviderType.DIRECT_WEBRTC) minOf(parallelChannels, 8) else parallelChannels
         val ports = serverPorts.split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..65535 }
+        val resolvers = dnsResolvers.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         val mode = runCatching { SplitTunnelingMode.valueOf(splitTunnelingMode) }.getOrDefault(SplitTunnelingMode.ALL)
         val packages = splitTunnelingPackages.split(',').filter { it.isNotBlank() }.toSet()
         val templates: List<RoutingTemplate> = if (routingTemplatesJson.isNotBlank()) {
@@ -206,7 +230,13 @@ class VpnConfigRepositoryImpl(
             fallbackOnAnyFailure = fallbackOnAnyFailure,
             seamlessMigrationEnabled = seamlessMigrationEnabled,
             customProbeTimeoutMs = customProbeTimeoutMs,
-            customProbeIntervalMs = customProbeIntervalMs
+            customProbeIntervalMs = customProbeIntervalMs,
+            dnsDomain = dnsDomain,
+            dnsResolvers = resolvers,
+            dnsStealthLabels = dnsStealthLabels,
+            dnsMaxQps = dnsMaxQps,
+            dnsAutoScan = dnsAutoScan,
+            dnsSyncUrl = dnsSyncUrl
         )
     }
 
@@ -239,7 +269,13 @@ class VpnConfigRepositoryImpl(
         fallbackOnAnyFailure = fallbackOnAnyFailure,
         seamlessMigrationEnabled = seamlessMigrationEnabled,
         customProbeTimeoutMs = customProbeTimeoutMs,
-        customProbeIntervalMs = customProbeIntervalMs
+        customProbeIntervalMs = customProbeIntervalMs,
+        dnsDomain = dnsDomain,
+        dnsResolvers = dnsResolvers.joinToString(","),
+        dnsStealthLabels = dnsStealthLabels,
+        dnsMaxQps = dnsMaxQps,
+        dnsAutoScan = dnsAutoScan,
+        dnsSyncUrl = dnsSyncUrl
     )
 }
 

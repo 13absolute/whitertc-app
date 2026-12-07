@@ -1,5 +1,6 @@
 package com.whitertc.daemon.engine
 
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.whitertc.core.client.WhiteRtcClient
 import com.whitertc.core.config.WhiteRtcConfig
+import com.whitertc.core.dns.FileDnsResolverCache
 import com.whitertc.core.engine.ChannelMediaType
 import com.whitertc.core.engine.TunnelStatus
 import com.whitertc.core.ipc.IpcChannelTelemetry
@@ -83,11 +85,16 @@ class DaemonMultipathEngine {
 
         try {
             var activeSessions = sessions
+            val isDnsMode = config.connectionMode.equals(WhiteRtcConfig.MODE_DNS, ignoreCase = true) ||
+                config.providerType.equals(WhiteRtcConfig.PROVIDER_DNS_TUNNEL, ignoreCase = true)
             val registeredProvider = RelayProviderRegistry.get(config.providerType)
-            val canResolveRelay = config.providerType != WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC &&
+            val canResolveRelay = !isDnsMode &&
+                config.providerType != WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC &&
                 (config.signalingSource.isNotBlank() || (registeredProvider != null && registeredProvider.canHandle(config.signalingSource)))
-            val isDirectWebRtc = config.isDirectWebRtc ||
-                (activeSessions.isEmpty() && config.vkToken.isBlank() && config.turnPassword.isBlank() && !canResolveRelay && !config.connectionMode.equals(WhiteRtcConfig.MODE_TURN, ignoreCase = true))
+            val isDirectWebRtc = !isDnsMode && (
+                config.isDirectWebRtc ||
+                    (activeSessions.isEmpty() && config.vkToken.isBlank() && config.turnPassword.isBlank() && !canResolveRelay && !config.connectionMode.equals(WhiteRtcConfig.MODE_TURN, ignoreCase = true))
+                )
 
             if (!isDirectWebRtc && activeSessions.isEmpty() && canResolveRelay) {
                 logger.info("Resolving fast-start relay session for provider '{}' via '{}'...", config.providerType, config.signalingSource)
@@ -128,12 +135,11 @@ class DaemonMultipathEngine {
                 serverHost = config.serverHost,
                 serverPorts = config.serverPorts,
                 sharedSecret = config.sharedSecret,
-                providerType = if (isDirectWebRtc) {
-                    WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC
-                } else if (config.providerType.isNotBlank() && config.providerType != WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC) {
-                    config.providerType
-                } else {
-                    WhiteRtcConfig.PROVIDER_STANDARD_TURN
+                providerType = when {
+                    isDnsMode -> WhiteRtcConfig.PROVIDER_DNS_TUNNEL
+                    isDirectWebRtc -> WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC
+                    config.providerType.isNotBlank() && config.providerType != WhiteRtcConfig.PROVIDER_DIRECT_WEBRTC -> config.providerType
+                    else -> WhiteRtcConfig.PROVIDER_STANDARD_TURN
                 },
                 signalingSource = config.signalingSource,
                 parallelChannels = config.parallelChannels,
@@ -148,7 +154,13 @@ class DaemonMultipathEngine {
                 seamlessMigrationEnabled = config.seamlessMigrationEnabled,
                 directProbeIntervalMs = config.directProbeIntervalMs,
                 unreachableHosts = if (config.unreachableHosts.isNotEmpty()) config.unreachableHosts else WhiteRtcConfig.DEFAULT_UNREACHABLE_HOSTS,
-                reachableHosts = if (config.reachableHosts.isNotEmpty()) config.reachableHosts else WhiteRtcConfig.DEFAULT_REACHABLE_HOSTS
+                reachableHosts = if (config.reachableHosts.isNotEmpty()) config.reachableHosts else WhiteRtcConfig.DEFAULT_REACHABLE_HOSTS,
+                dnsDomain = config.dnsDomain,
+                dnsResolvers = config.dnsResolvers,
+                dnsStealthLabels = config.dnsStealthLabels,
+                dnsMaxQps = config.dnsMaxQps,
+                dnsAutoScan = config.dnsAutoScan,
+                dnsSyncUrl = config.dnsSyncUrl
             )
 
             val coreSessions = activeSessions.map { s ->
@@ -162,10 +174,12 @@ class DaemonMultipathEngine {
                 )
             }
 
+            val dnsCacheFile = resolveDnsCacheFile()
             val client = WhiteRtcClient.create(
                 config = coreConfig,
                 tunDevice = tun,
                 sessions = coreSessions,
+                dnsResolverCache = FileDnsResolverCache(dnsCacheFile),
                 externalScope = engineScope
             )
             proxyClient = client
@@ -271,5 +285,16 @@ class DaemonMultipathEngine {
         tunDevice = null
 
         _status.value = statusEvent("DISCONNECTED", "")
+    }
+
+    private fun resolveDnsCacheFile(): File {
+        val systemDir = File("/var/lib/whitertc")
+        val targetDir = if (systemDir.exists() || systemDir.mkdirs()) {
+            systemDir
+        } else {
+            val home = System.getProperty("user.home") ?: "."
+            File(home, ".whitertc").apply { mkdirs() }
+        }
+        return File(targetDir, "dns_resolvers_cache.json")
     }
 }

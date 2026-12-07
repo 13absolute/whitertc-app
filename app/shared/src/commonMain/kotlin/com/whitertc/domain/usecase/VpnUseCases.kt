@@ -62,6 +62,7 @@ class ConnectVpnUseCase(
             TurnProviderType.VK_CALLS -> "Initializing VK Calls tunnel"
             TurnProviderType.JAZZ -> "Initializing SaluteJazz tunnel"
             TurnProviderType.STANDARD_TURN -> "Initializing TURN tunnel"
+            TurnProviderType.DNS_TUNNEL -> "Initializing Multi-Resolver DNS tunnel"
         }
         vpnStateRepository.updateStatus(VpnStatus.Connecting(stageMsg))
         vpnStateRepository.sendCommand(VpnCommand.Start(config))
