@@ -36,7 +36,7 @@ koinCompiler {
     strictSafety = true
 }
 
-val desktopVersionName = "1.0.10"
+val desktopVersionName = "1.0.11"
 
 compose.desktop {
     application {
